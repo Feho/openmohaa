@@ -47,6 +47,55 @@ CLASS_DECLARATION(Listener, BotController, NULL) {
     {NULL, NULL}
 };
 
+// Sound investigation tuning. Distances are in world units, times in milliseconds.
+
+// Gunfire, explosions and grenades within this distance are always noticed
+static constexpr float BOT_SOUND_CLOSE_DIST = 1000.0f;
+// Footsteps are heard from much farther, but nobody turns or walks toward steps beyond this distance
+static constexpr float BOT_SOUND_FOOTSTEP_DIST = 700.0f;
+// A sound this close to the one being investigated is treated as the same sound
+static constexpr float BOT_SOUND_SAME_DIST = 512.0f;
+// Horizontal hearing error: fraction of the distance, and its cap
+static constexpr float BOT_SOUND_ERROR_FRACTION = 0.12f;
+static constexpr float BOT_SOUND_ERROR_MAX      = 384.0f;
+// Belief weight of a sound the bot does not investigate. Such sounds also stay below this fraction
+// of g_bot_belief_min_patrol, as repeated shots would otherwise still add up to a patrol target.
+static constexpr float BOT_SOUND_IDLE_BELIEF_SCALE = 0.25f;
+static constexpr float BOT_SOUND_IDLE_BELIEF_CAP   = 0.9f;
+
+static constexpr int BOT_GLANCE_MIN_MS             = 700;
+static constexpr int BOT_GLANCE_RANDOM_MS          = 500;
+static constexpr int BOT_GLANCE_COOLDOWN_MIN_MS    = 3000;
+static constexpr int BOT_GLANCE_COOLDOWN_RANDOM_MS = 4000;
+static constexpr int BOT_OVERWATCH_GLANCE_MS       = 1500;
+
+// Time allowed to reach one sound, and for a chain of retargets to closer sounds
+static constexpr int BOT_INVESTIGATE_TIME_MS       = 20000;
+static constexpr int BOT_INVESTIGATE_CHAIN_MS      = 30000;
+static constexpr int BOT_INVESTIGATE_MIN_REMAIN_MS = 5000;
+static constexpr int BOT_INVESTIGATE_DAMAGE_MS     = 5000;
+// How long a place that was just checked, or not reachable, is not investigated again by the same bot
+static constexpr int BOT_INVESTIGATE_IGNORE_MIN_MS    = 10000;
+static constexpr int BOT_INVESTIGATE_IGNORE_RANDOM_MS = 5000;
+
+// The bot stops once to listen at this distance, unless it is already closer than the skip distance
+static constexpr float BOT_INVESTIGATE_LISTEN_DIST      = 550.0f;
+static constexpr float BOT_INVESTIGATE_LISTEN_SKIP_DIST = 200.0f;
+static constexpr int   BOT_INVESTIGATE_LISTEN_MIN_MS    = 700;
+static constexpr int   BOT_INVESTIGATE_LISTEN_RANDOM_MS = 800;
+// The listen distance is a straight line. Run again after walking this long, as the way there may be
+// much longer (other floor, other side of a wall).
+static constexpr int BOT_INVESTIGATE_WALK_MAX_MS = 4000;
+// MoveNear radius when no reachable point was found
+static constexpr float BOT_INVESTIGATE_NEAR_RADIUS = 512.0f;
+// How far from the target a finished move still counts as an arrival, and the same when the bot
+// cannot get closer
+static constexpr float BOT_INVESTIGATE_ARRIVE_DIST      = 128.0f;
+static constexpr float BOT_INVESTIGATE_ARRIVE_NEAR_DIST = 640.0f;
+// Closer than this the target gives no useful view direction
+static constexpr float BOT_INVESTIGATE_MIN_AIM_DIST = 128.0f;
+static constexpr float BOT_INVESTIGATE_GROUND_DIST  = 256.0f;
+
 static void BotSetMoveClearReason(BotMoveClearReason& current, BotMoveClearReason requested)
 {
     if (current == BotMoveClearReason::None) {
@@ -308,6 +357,8 @@ const char *BotController::GetMoveClearReasonName(BotMoveClearReason reason) con
         return "CuriousExpired";
     case BotMoveClearReason::CombatStop:
         return "CombatStop";
+    case BotMoveClearReason::InvestigateListen:
+        return "InvestigateListen";
     case BotMoveClearReason::OverwatchAnchor:
         return "OverwatchAnchor";
     case BotMoveClearReason::IdlePause:
@@ -345,7 +396,7 @@ void BotController::ApplyButtonAction(int buttonMask, BotButtonAction action)
 BotMoveClearReason BotController::RefreshPerceptionState(void)
 {
     if (m_reaction.lookUntil && level.inttime >= m_reaction.lookUntil) {
-        m_reaction.reset();
+        m_reaction.clearLook();
     }
 
     BotMoveClearReason moveClearReason = RefreshAttackState();
@@ -455,10 +506,8 @@ BotMoveClearReason BotController::UpdateModeTransitions(const BotPerceptionSnaps
         }
 
         if (nextEngagement == BotEngagementMode::Curious) {
-            // Treat each curious entry as a fresh investigation so repeated
-            // stimuli from the same spot still reissue movement.
-            m_curious.lastPos     = vec_zero;
-            m_curious.losProbePos = vec_zero;
+            // The transition clears the current move, so the approach has to be issued.
+            m_curious.moveIssued = false;
         }
 
         if (m_engagementMode == BotEngagementMode::Attack && nextEngagement != BotEngagementMode::Attack) {
@@ -791,16 +840,13 @@ BotMoveClearReason BotController::RefreshAttackState(void)
 BotMoveClearReason BotController::RefreshCuriousState(void)
 {
     if (m_combat.attackTime > level.inttime) {
-        if (g_bot_debug_state->integer >= 2 && m_curious.time) {
-            gi.Printf(
-                "BOT %s: Curious blocked - in combat (attackTime=%dms)\n",
-                controlledEnt->client->pers.netname,
-                m_combat.attackTime - level.inttime
-            );
-        }
-        m_curious.time        = 0;
-        m_curious.lastPos     = vec_zero;
-        m_curious.losProbePos = vec_zero;
+        EndInvestigation("in combat", false);
+        return BotMoveClearReason::None;
+    }
+
+    if (IsMovementScripted()) {
+        // Scripted movement would never get the bot there, so free the slot.
+        EndInvestigation("script control", false);
         return BotMoveClearReason::None;
     }
 
@@ -815,26 +861,14 @@ BotMoveClearReason BotController::RefreshCuriousState(void)
         // separate, higher-priority hazard intent.
         if (m_reaction.lookUntil < level.inttime) {
             m_reaction.lookPos   = m_curious.targetPos;
-            m_reaction.lookUntil = level.inttime + 1500;
+            m_reaction.lookUntil = level.inttime + BOT_OVERWATCH_GLANCE_MS;
         }
-        m_curious.time        = 0;
-        m_curious.lastPos     = vec_zero;
-        m_curious.losProbePos = vec_zero;
+        EndInvestigation("holding overwatch", false);
         return BotMoveClearReason::None;
     }
 
-    if (m_curious.time && level.inttime > m_curious.time) {
-        if (g_bot_debug_state->integer >= 2) {
-            gi.Printf(
-                "BOT %s: Curious expired (curiousTime=%d, inttime=%d)\n",
-                controlledEnt->client->pers.netname,
-                m_curious.time,
-                level.inttime
-            );
-        }
-        m_curious.time        = 0;
-        m_curious.lastPos     = vec_zero;
-        m_curious.losProbePos = vec_zero;
+    if (m_curious.time && level.inttime >= m_curious.time) {
+        EndInvestigation("out of time", true);
         return BotMoveClearReason::CuriousExpired;
     }
 
@@ -1509,9 +1543,6 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         intent.mode        = BotEngagementMode::Curious;
         intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
 
-        Vector targetPos = (m_curious.targetPos != vec_zero) ? m_curious.targetPos
-                                                             : beliefMap.GetHighestBeliefPos(controlledEnt->origin);
-
         if (CheckWindows()) {
             intent.attackLeft          = BotButtonAction::Toggle;
             intent.updatedLastFireTime = true;
@@ -1520,96 +1551,355 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             intent.attackRight = BotButtonAction::Clear;
         }
 
-        if (targetPos != vec_zero && controlledEnt->CanSee(targetPos, m_profile.spotPeripheralFov, 2048, false)) {
-            intent.aimType   = BotAimDirective::AimAtPoint;
-            intent.aimTarget = targetPos;
-        } else if (movement.IsMoving()) {
-            intent.aimType = BotAimDirective::AimAlongPath;
-        } else if (targetPos != vec_zero) {
-            intent.aimType   = BotAimDirective::AimAtPoint;
-            intent.aimTarget = targetPos;
-        }
-
-        if (targetPos != vec_zero && m_curious.lastPos != targetPos) {
-            m_curious.lastPos = targetPos;
-
-            Vector losPos         = ProbeLOSPosition(targetPos);
-            m_curious.losProbePos = losPos;
-
-            if (losPos != vec_zero) {
-                intent.moveType   = BotMoveRequestType::MoveTo;
-                intent.moveTarget = losPos;
-            } else {
-                intent.moveType   = BotMoveRequestType::MoveNear;
-                intent.moveTarget = targetPos;
-                intent.radius     = 512.0f;
-            }
-
-            if (g_bot_debug_state->integer >= 2) {
-                if (losPos != vec_zero) {
-                    gi.Printf(
-                        "BOT %s: Curious LOS probe -> (%.0f, %.0f, %.0f)\n",
-                        controlledEnt->client->pers.netname,
-                        losPos.x,
-                        losPos.y,
-                        losPos.z
-                    );
-                } else {
-                    gi.Printf(
-                        "BOT %s: Curious investigating (%.0f, %.0f, %.0f) [no LOS pos]\n",
-                        controlledEnt->client->pers.netname,
-                        targetPos.x,
-                        targetPos.y,
-                        targetPos.z
-                    );
-                }
-            }
-        }
-
-        if (m_curious.scanUntil) {
-            // Scan phase: arrived at target, now holding and looking around before clearing.
-            if (level.inttime >= m_curious.scanUntil) {
-                beliefMap.ClearZone(m_curious.targetPos != vec_zero ? m_curious.targetPos : controlledEnt->origin);
-                m_curious.time        = 0;
-                m_curious.lastPos     = vec_zero;
-                m_curious.losProbePos = vec_zero;
-                m_curious.scanUntil   = 0;
-            } else {
-                // Hold position; look at a random nearby point each scan tick.
-                if (m_reaction.lookUntil < level.inttime) {
-                    Vector scanDir(G_CRandom() * 512.0f, G_CRandom() * 512.0f, G_CRandom() * 64.0f);
-                    m_reaction.lookPos   = controlledEnt->origin + scanDir;
-                    m_reaction.lookUntil = level.inttime + 600 + (int)BotRandom(600.0f);
-                }
-                intent.aimType   = BotAimDirective::AimAtPoint;
-                intent.aimTarget = m_reaction.lookPos;
-            }
-            return intent;
-        }
-
-        if (movement.MoveDone()) {
-            const Vector& arrivalRef =
-                (m_curious.losProbePos != vec_zero) ? m_curious.losProbePos : m_curious.targetPos;
-            float distToTarget = (arrivalRef - controlledEnt->origin).length();
-            if (distToTarget < 256) {
-                // Start scan pause instead of immediately clearing.
-                m_curious.scanUntil = level.inttime + 1500 + (int)BotRandom(500.0f);
-                if (g_bot_debug_state->integer >= 2) {
-                    gi.Printf(
-                        "BOT %s: Curious arrived - scanning for %.1fs\n",
-                        controlledEnt->client->pers.netname,
-                        (m_curious.scanUntil - level.inttime) / 1000.0f
-                    );
-                }
-            } else if (!movement.IsMoving() && level.inttime + 17000 > m_curious.time) {
-                m_curious.time = 0;
-            }
+        if (snapshot.overwatchActive || snapshot.grenadeActive) {
+            // Another layer owns movement for now. Reissue the approach once it is done.
+            m_curious.moveIssued = false;
+            SetInvestigationAim(intent, false);
+        } else {
+            AdvanceInvestigation(intent);
         }
 
         return intent;
     }
 
     return intent;
+}
+
+// Added in OPM
+//  Sound investigation: run toward the area, stop once to listen, walk the
+//  rest, look around, then leave.
+
+bool BotController::IsMovementScripted(void) const
+{
+    return m_scriptControl.holdPosition || m_scriptControl.moveType != BotScriptMoveType::None;
+}
+
+bool BotController::IsInvestigating(void) const
+{
+    if (!controlledEnt || controlledEnt->IsDead() || controlledEnt->IsSpectator()) {
+        return false;
+    }
+
+    // Combat, scripts and an overwatch anchor own movement, the bot is not going to the sound then
+    return m_curious.time > level.inttime && m_combat.attackTime <= level.inttime && !IsMovementScripted()
+        && !m_overwatch.dwellUntil;
+}
+
+bool BotController::IsInvestigatingNear(const Vector& vPos, float radius) const
+{
+    return IsInvestigating() && Vector::DistanceSquared(m_curious.heardPos, vPos) <= Square(radius);
+}
+
+bool BotController::CanInvestigate(const Vector& vPos) const
+{
+    if (controlledEnt->IsDead() || controlledEnt->IsSpectator() || controlledEnt->GetTeam() == TEAM_NONE
+        || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
+        return false;
+    }
+
+    if (m_combat.attackTime > level.inttime || m_grenade.avoidTime > level.inttime || m_overwatch.dwellUntil
+        || IsMovementScripted()) {
+        return false;
+    }
+
+    if (m_curious.ignoreUntil > level.inttime
+        && Vector::DistanceSquared(m_curious.ignorePos, vPos) <= Square(BOT_SOUND_SAME_DIST)) {
+        return false;
+    }
+
+    if (m_curious.time) {
+        if (m_curious.time <= level.inttime) {
+            // Just ran out, let the next frame end it so the place is remembered as checked
+            return false;
+        }
+
+        if (level.inttime > m_curious.startTime + BOT_INVESTIGATE_CHAIN_MS - BOT_INVESTIGATE_MIN_REMAIN_MS) {
+            return false;
+        }
+
+        // Already curious about a closer sound? Don't switch target. This compares the heard positions
+        // because the hearing error could otherwise make two sounds replace each other repeatedly.
+        if (Vector::DistanceSquared(vPos, controlledEnt->origin)
+            > Vector::DistanceSquared(m_curious.heardPos, controlledEnt->origin)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+Vector BotController::ApproximateSoundPos(const Vector& vPos, float distance)
+{
+    const float maxError = Q_min(distance * BOT_SOUND_ERROR_FRACTION, BOT_SOUND_ERROR_MAX);
+    const float error    = maxError * (0.5f + BotRandom(0.5f));
+    const float yaw      = DEG2RAD(BotRandom(360.0f));
+
+    return vPos + Vector(cosf(yaw) * error, sinf(yaw) * error, 0);
+}
+
+void BotController::BeginInvestigation(
+    const Vector& heardPos, const Vector& approxPos, int iType, float fDistanceSquared, int durationMs
+)
+{
+    // Closer sounds may replace the target, but the whole chain has one time limit
+    const int startTime = m_curious.time > level.inttime ? m_curious.startTime : level.inttime;
+
+    m_curious.clearInvestigation();
+    m_curious.startTime          = startTime;
+    m_curious.time               = Q_min(level.inttime + durationMs, startTime + BOT_INVESTIGATE_CHAIN_MS);
+    m_curious.stimulusType       = iType;
+    m_curious.stimulusDistanceSq = fDistanceSquared;
+    m_curious.heardPos           = heardPos;
+    m_curious.targetPos          = approxPos;
+
+    if (g_bot_debug_state->integer) {
+        gi.Printf(
+            "BOT %s: Investigating sound type %d, dist=%.0f, going to (%.0f, %.0f, %.0f)\n",
+            controlledEnt->client->pers.netname,
+            iType,
+            sqrtf(fDistanceSquared),
+            approxPos.x,
+            approxPos.y,
+            approxPos.z
+        );
+    }
+}
+
+void BotController::EndInvestigation(const char *reason, bool placeChecked)
+{
+    if (!m_curious.time) {
+        return;
+    }
+
+    if (g_bot_debug_state->integer) {
+        gi.Printf("BOT %s: Investigation ended (%s)\n", controlledEnt->client->pers.netname, reason);
+    }
+
+    if (placeChecked) {
+        beliefMap.ClearZone(m_curious.targetPos);
+        m_curious.ignorePos = m_curious.heardPos;
+        m_curious.ignoreUntil =
+            level.inttime + BOT_INVESTIGATE_IGNORE_MIN_MS + BotRandomInt(BOT_INVESTIGATE_IGNORE_RANDOM_MS);
+    }
+
+    m_curious.clearInvestigation();
+}
+
+// Move the approximate target onto reachable ground. The hearing error may have put it
+// inside a wall, so fall back toward the place the sound really came from.
+void BotController::ResolveInvestigationTarget(void)
+{
+    static constexpr float kErrorScales[] = {1.0f, 0.5f, 0.0f};
+
+    const int    traceMask = (MASK_PLAYERSOLID | CONTENTS_BOTCLIP) & ~CONTENTS_BODY;
+    const Vector error     = m_curious.targetPos - m_curious.heardPos;
+
+    m_curious.targetResolved = true;
+
+    for (float scale : kErrorScales) {
+        const Vector start = m_curious.heardPos + error * scale + Vector(0, 0, STEPSIZE);
+        const Vector end   = start - Vector(0, 0, BOT_INVESTIGATE_GROUND_DIST);
+
+        const trace_t trace = G_Trace(
+            start, vec_zero, vec_zero, end, controlledEnt, traceMask, false, "BotController::ResolveInvestigationTarget"
+        );
+
+        if (trace.startsolid || trace.fraction == 1.0f || trace.plane.normal[2] < MIN_WALK_NORMAL) {
+            continue;
+        }
+
+        if (movement.CanMoveTo(trace.endpos)) {
+            m_curious.targetPos  = trace.endpos;
+            m_curious.moveRadius = 0.0f;
+            return;
+        }
+    }
+
+    m_curious.moveRadius = BOT_INVESTIGATE_NEAR_RADIUS;
+}
+
+void BotController::SetInvestigationAim(BotCombatIntent& intent, bool lookAtSound)
+{
+    // targetPos may be on the ground, look at the height of the sound instead
+    const Vector lookPos(m_curious.targetPos.x, m_curious.targetPos.y, m_curious.heardPos.z);
+    const bool   moving = movement.IsMoving() || intent.moveType != BotMoveRequestType::None;
+
+    if (moving && !lookAtSound) {
+        const Vector delta = lookPos - controlledEnt->origin;
+
+        if (delta.lengthXYSquared() < Square(BOT_INVESTIGATE_MIN_AIM_DIST)
+            || !controlledEnt->CanSee(lookPos, m_profile.spotPeripheralFov, 2048, false)) {
+            intent.aimType = BotAimDirective::AimAlongPath;
+            return;
+        }
+    }
+
+    intent.aimType   = BotAimDirective::AimAtPoint;
+    intent.aimTarget = lookPos;
+}
+
+void BotController::AdvanceInvestigation(BotCombatIntent& intent)
+{
+    if (!m_curious.targetResolved) {
+        ResolveInvestigationTarget();
+    }
+
+    if (m_curious.phase == BotCuriousPhase::LookAround) {
+        if (!AdvanceLookAround(intent)) {
+            EndInvestigation("area checked", true);
+        }
+        return;
+    }
+
+    if (m_curious.phase == BotCuriousPhase::Listen) {
+        if (level.inttime < m_curious.phaseUntil) {
+            intent.run = false;
+            SetInvestigationAim(intent, true);
+            return;
+        }
+        m_curious.phase      = BotCuriousPhase::Walk;
+        m_curious.phaseUntil = level.inttime + BOT_INVESTIGATE_WALK_MAX_MS;
+    }
+
+    const float distToTarget = (m_curious.targetPos - controlledEnt->origin).length();
+
+    if (m_curious.moveIssued && !movement.IsMoving()) {
+        const bool completed = movement.CompletedMove();
+        // MoveNear stops anywhere around its radius. MoveTo ends on the target, unless only part
+        // of the way is reachable, which the retry confirms.
+        float arriveDist = BOT_INVESTIGATE_ARRIVE_DIST;
+        if (m_curious.moveRadius > 0.0f || m_curious.moveRetried) {
+            arriveDist = BOT_INVESTIGATE_ARRIVE_NEAR_DIST + m_curious.moveRadius;
+        }
+
+        if (completed && distToTarget <= arriveDist) {
+            m_curious.phase      = BotCuriousPhase::LookAround;
+            m_curious.phaseUntil = 0;
+            AdvanceLookAround(intent);
+            return;
+        }
+
+        if (!completed || m_curious.moveRetried) {
+            EndInvestigation("cannot get there", true);
+            return;
+        }
+
+        // Stuck recovery replaces the path with a short detour, so try once more from here
+        m_curious.moveRetried = true;
+        m_curious.moveIssued  = false;
+    }
+
+    if (m_curious.phase == BotCuriousPhase::Run && distToTarget <= BOT_INVESTIGATE_LISTEN_DIST) {
+        const bool onGround = controlledEnt->groundentity || controlledEnt->client->ps.walking;
+
+        if (distToTarget <= BOT_INVESTIGATE_LISTEN_SKIP_DIST) {
+            m_curious.phase      = BotCuriousPhase::Walk;
+            m_curious.phaseUntil = level.inttime + BOT_INVESTIGATE_WALK_MAX_MS;
+        } else if (onGround && !controlledEnt->GetLadder()) {
+            m_curious.phase = BotCuriousPhase::Listen;
+            m_curious.phaseUntil =
+                level.inttime + BOT_INVESTIGATE_LISTEN_MIN_MS + BotRandomInt(BOT_INVESTIGATE_LISTEN_RANDOM_MS);
+            // Stopping drops the path, it is issued again for the walk
+            m_curious.moveIssued   = false;
+            intent.moveClearReason = BotMoveClearReason::InvestigateListen;
+            intent.run             = false;
+            SetInvestigationAim(intent, true);
+
+            if (g_bot_debug_state->integer) {
+                gi.Printf(
+                    "BOT %s: Investigation listening for %.1fs, dist=%.0f\n",
+                    controlledEnt->client->pers.netname,
+                    (m_curious.phaseUntil - level.inttime) / 1000.0f,
+                    distToTarget
+                );
+            }
+            return;
+        }
+    }
+
+    if (!m_curious.moveIssued) {
+        m_curious.moveIssued = true;
+        intent.moveType      = m_curious.moveRadius > 0.0f ? BotMoveRequestType::MoveNear : BotMoveRequestType::MoveTo;
+        intent.moveTarget    = m_curious.targetPos;
+        intent.radius        = m_curious.moveRadius;
+    }
+
+    intent.run = m_curious.phase == BotCuriousPhase::Run || level.inttime >= m_curious.phaseUntil;
+    SetInvestigationAim(intent, false);
+}
+
+// Sweep the view around the direction of the sound. Returns false when the sweep is over.
+// Keep this self-contained: recorded human look-around clips are meant to replace it.
+bool BotController::AdvanceLookAround(BotCombatIntent& intent)
+{
+    static constexpr float kYawOffsets[]  = {10.0f, 55.0f, -35.0f, -80.0f};
+    static constexpr float kYawJitter     = 10.0f;
+    static constexpr float kPitchJitter   = 5.0f;
+    static constexpr int   kStepMinMs     = 650;
+    static constexpr int   kStepRandomMs  = 350;
+    static constexpr int   kNumSteps      = ARRAY_LEN(kYawOffsets);
+    static constexpr int   kMaxDurationMs = (kNumSteps + 1) * (kStepMinMs + kStepRandomMs);
+
+    if (m_curious.lookStep == 0) {
+        const Vector delta = m_curious.targetPos - controlledEnt->origin;
+
+        // Standing on the spot: sweep around the direction the bot came in with
+        m_curious.lookBaseYaw =
+            delta.lengthXYSquared() < Square(BOT_INVESTIGATE_MIN_AIM_DIST) ? controlledEnt->angles.y : delta.toYaw();
+        m_curious.lookSide = BotRandomOneIn(2) ? 1.0f : -1.0f;
+        // Let the sweep finish even when the approach used up its time
+        m_curious.time = level.inttime + kMaxDurationMs;
+
+        if (g_bot_debug_state->integer) {
+            gi.Printf("BOT %s: Investigation looking around\n", controlledEnt->client->pers.netname);
+        }
+    }
+
+    if (level.inttime >= m_curious.phaseUntil) {
+        if (m_curious.lookStep >= kNumSteps) {
+            return false;
+        }
+
+        const float yawOffset = kYawOffsets[m_curious.lookStep] * m_curious.lookSide + BotCRandom() * kYawJitter;
+
+        m_curious.lookAngles = Vector(BotCRandom() * kPitchJitter, AngleMod(m_curious.lookBaseYaw + yawOffset), 0);
+        m_curious.phaseUntil = level.inttime + kStepMinMs + BotRandomInt(kStepRandomMs);
+        m_curious.lookStep++;
+    }
+
+    intent.aimType   = BotAimDirective::SetAngles;
+    intent.aimAngles = m_curious.lookAngles;
+    intent.run       = false;
+    return true;
+}
+
+// Short look toward a sound without changing movement. ResolveIntents decides whether it is applied.
+void BotController::GlanceToward(const Vector& lookPos)
+{
+    if (level.inttime < m_reaction.nextGlanceTime || m_reaction.lookUntil > level.inttime || IsInvestigating()
+        || m_combat.attackTime > level.inttime) {
+        return;
+    }
+
+    const int duration =
+        m_overwatch.committedSince ? BOT_OVERWATCH_GLANCE_MS : BOT_GLANCE_MIN_MS + BotRandomInt(BOT_GLANCE_RANDOM_MS);
+
+    m_reaction.lookPos         = lookPos;
+    m_reaction.lookUntil       = level.inttime + duration;
+    m_reaction.moveClearReason = BotMoveClearReason::None;
+    m_reaction.nextGlanceTime =
+        m_reaction.lookUntil + BOT_GLANCE_COOLDOWN_MIN_MS + BotRandomInt(BOT_GLANCE_COOLDOWN_RANDOM_MS);
+
+    if (g_bot_debug_reaction->integer) {
+        gi.Printf(
+            "BOT %s: Glancing at sound near (%.0f, %.0f, %.0f) for %dms\n",
+            controlledEnt->client->pers.netname,
+            lookPos.x,
+            lookPos.y,
+            lookPos.z,
+            duration
+        );
+    }
 }
 
 BotHazardIntent BotController::BuildHazardIntent(const BotPerceptionSnapshot& snapshot)
@@ -1992,7 +2282,12 @@ BotResolvedCommand BotController::ResolveIntents(
         }
     }
 
-    if (resolved.aimType == BotAimDirective::None && m_reaction.lookUntil > level.inttime
+    // Idle patrol always has an aim, so a short look has to replace it to be visible at all.
+    // Any other layer keeps its own aim. Ladders need the view along the path.
+    const bool idleOnly = tactical.mode == BotTacticalMode::Idle && combat.mode == BotEngagementMode::None
+                       && m_hazardMode == BotHazardMode::None && !controlledEnt->GetLadder();
+
+    if ((resolved.aimType == BotAimDirective::None || idleOnly) && m_reaction.lookUntil > level.inttime
         && m_reaction.lookPos != vec_zero) {
         resolved.aimType   = BotAimDirective::AimAtPoint;
         resolved.aimTarget = m_reaction.lookPos;
@@ -2818,14 +3113,16 @@ void BotController::CheckReload(void)
 ====================
 NoticeEvent
 
-Warn the bot of an event
+Warn the bot of an event.
+Returns true if the bot is investigating it.
 ====================
 */
-void BotController::NoticeEvent(Vector vPos, int iType, Entity *pEnt, float fDistanceSquared, float fRadiusSquared)
+bool BotController::NoticeEvent(
+    Vector vPos, int iType, Entity *pEnt, float fDistanceSquared, float fRadiusSquared, bool bMayInvestigate
+)
 {
     Sentient *pSentOwner;
     float     fRangeFactor;
-    Vector    delta1, delta2;
 
     fRangeFactor = 1.0 - (fDistanceSquared / fRadiusSquared);
     if (fRangeFactor < 0) {
@@ -2853,11 +3150,11 @@ void BotController::NoticeEvent(Vector vPos, int iType, Entity *pEnt, float fDis
     if (pSentOwner) {
         if (pSentOwner == controlledEnt) {
             // Ignore self
-            return;
+            return false;
         }
 
         if ((pSentOwner->flags & FL_NOTARGET) || pSentOwner->getSolidType() == SOLID_NOT) {
-            return;
+            return false;
         }
 
         // Ignore teammates
@@ -2865,54 +3162,28 @@ void BotController::NoticeEvent(Vector vPos, int iType, Entity *pEnt, float fDis
             Player *p = static_cast<Player *>(pSentOwner);
 
             if (g_gametype->integer >= GT_TEAM && p->GetTeam() == controlledEnt->GetTeam()) {
-                return;
+                return false;
             }
         }
     }
 
-    // Changed in OPM
-    //  Always update beliefs from enemy sounds regardless of distance
-    //  or whether the bot is already investigating something else.
-    //  The belief map is the bot's spatial awareness — it should
-    //  accumulate all heard information. Only the curiosity trigger
-    //  (whether to actively investigate) is gated by probability.
-    beliefMap.UpdateFromEvent(vPos, iType, fRangeFactor);
+    // Added in OPM
+    //  Another shot from the place this bot is already checking. It confirms the
+    //  area but must not move the target or restart the approach.
+    if (IsInvestigatingNear(vPos, BOT_SOUND_SAME_DIST)) {
+        beliefMap.UpdateFromEvent(m_curious.targetPos, iType, fRangeFactor);
+        return true;
+    }
+
+    const float  distance  = sqrtf(fDistanceSquared);
+    const Vector approxPos = ApproximateSoundPos(vPos, distance);
 
     //
     // Curiosity trigger — probability-gated
     //
 
-    // Already curious about a closer sound? Don't switch target.
-    if (m_curious.time) {
-        delta1 = vPos - controlledEnt->origin;
-        delta2 = m_curious.targetPos - controlledEnt->origin;
-        if (delta1.lengthSquared() > delta2.lengthSquared()) {
-            return;
-        }
-    }
-
-    // Changed in OPM
-    //  Close-range weapon fire and explosions bypass the probability gate.
-    //  This ensures bots react immediately to nearby threats even if they
-    //  weren't directly hit. A soldier would always notice gunfire 10 feet away.
-    //  Note: WEAPON_IMPACT is excluded - we want the shooter position, not impact.
-    bool bypassProbability = false;
-    if (fRangeFactor > 0.7f) {
-        // Close range (within ~30% of sound radius)
-        switch (iType) {
-        case AI_EVENT_WEAPON_FIRE:
-        case AI_EVENT_EXPLOSION:
-        case AI_EVENT_GRENADE:
-            bypassProbability = true;
-            break;
-        default:
-            break;
-        }
-    }
-
-    if (!bypassProbability && fRangeFactor < random()) {
-        return;
-    }
+    bool isRelevant   = true;
+    bool isLoudThreat = false;
 
     switch (iType) {
     case AI_EVENT_MISC:
@@ -2920,56 +3191,47 @@ void BotController::NoticeEvent(Vector vPos, int iType, Entity *pEnt, float fDis
     case AI_EVENT_WEAPON_IMPACT:
         // Ignore bullet impacts - they indicate where the bullet hit, not where
         // the shooter is. React to WEAPON_FIRE instead which gives shooter position.
+        isRelevant = false;
         break;
     case AI_EVENT_WEAPON_FIRE:
     case AI_EVENT_EXPLOSION:
-    case AI_EVENT_AMERICAN_VOICE:
-    case AI_EVENT_GERMAN_VOICE:
-    case AI_EVENT_AMERICAN_URGENT:
-    case AI_EVENT_GERMAN_URGENT:
-    case AI_EVENT_FOOTSTEP:
     case AI_EVENT_GRENADE:
+        isLoudThreat = true;
+        break;
+    case AI_EVENT_FOOTSTEP:
+        isRelevant = distance <= BOT_SOUND_FOOTSTEP_DIST;
+        break;
     default:
-        m_curious.time               = level.inttime + 20000;
-        m_curious.scanUntil          = 0;
-        m_curious.targetPos          = vPos;
-        m_curious.stimulusType       = iType;
-        m_curious.stimulusDistanceSq = fDistanceSquared;
-        if (g_bot_debug_state->integer >= 2) {
-            gi.Printf(
-                "BOT %s: NoticeEvent set curious (time=%d, pos=(%.0f,%.0f,%.0f))\n",
-                controlledEnt->client->pers.netname,
-                m_curious.time,
-                vPos.x,
-                vPos.y,
-                vPos.z
-            );
-        }
         break;
     }
 
-    // Added in OPM
-    //  For close-range threat sounds, immediately turn toward the source.
-    //  Don't wait for the state machine to process it - a soldier would
-    //  instinctively look toward nearby gunfire. Skip if already in combat
-    //  (attack state handles its own aiming).
-    if (bypassProbability && !m_combat.attackTime) {
-        if (g_bot_debug_reaction->integer) {
-            gi.Printf(
-                "BOT %s: Immediate reaction to close-range sound (type=%d, rangeFactor=%.2f) at (%.0f, %.0f, %.0f)\n",
-                controlledEnt->client->pers.netname,
-                iType,
-                fRangeFactor,
-                vPos.x,
-                vPos.y,
-                vPos.z
-            );
-        }
-        m_reaction.lookPos          = vPos;
-        m_reaction.lookUntil        = level.inttime + 500;
-        m_reaction.moveClearReason  = BotMoveClearReason::Reaction;
-        m_idle.reset();
+    // Changed in OPM
+    //  Nearby weapon fire, explosions and grenades bypass the probability gate.
+    const bool isNoticed =
+        isRelevant && ((isLoudThreat && distance <= BOT_SOUND_CLOSE_DIST) || fRangeFactor >= BotRandom());
+
+    if (isNoticed && bMayInvestigate && CanInvestigate(vPos)) {
+        m_reaction.clearLook();
+        BeginInvestigation(vPos, approxPos, iType, fDistanceSquared, BOT_INVESTIGATE_TIME_MS);
+        beliefMap.UpdateFromEvent(m_curious.targetPos, iType, fRangeFactor);
+        return true;
     }
+
+    // Changed in OPM
+    //  The belief map accumulates every heard sound, but one this bot does not
+    //  investigate must not become its next patrol target.
+    beliefMap.UpdateFromEvent(
+        approxPos,
+        iType,
+        fRangeFactor * BOT_SOUND_IDLE_BELIEF_SCALE,
+        g_bot_belief_min_patrol->value * BOT_SOUND_IDLE_BELIEF_CAP
+    );
+
+    if (isNoticed && distance <= g_bot_investigate_radius->value) {
+        GlanceToward(approxPos);
+    }
+
+    return false;
 }
 
 /*
@@ -3146,6 +3408,7 @@ void BotController::Killed(const Event& ev)
 {
     Entity *attacker;
 
+    EndInvestigation("killed", false);
     ClearOverwatchAnchor("killed", false);
     ScriptReleaseControl();
 
@@ -3253,13 +3516,18 @@ void BotController::Damaged(const Event& ev)
         StartCombatReactionDelay(); // Need time to turn and aim before firing.
 
         // Clear any curious state - we have a real threat now
-        m_curious.time      = 0;
-        m_curious.scanUntil = 0;
-    } else {
-        // Non-sentient attacker (e.g., explosion, trap) - go curious toward the position
-        m_curious.targetPos = attacker->origin;
-        m_curious.time      = level.inttime + 5000;
-        m_curious.scanUntil = 0;
+        EndInvestigation("damaged", false);
+    } else if (attacker->origin != vec_zero && !IsInvestigatingNear(attacker->origin, BOT_SOUND_SAME_DIST)) {
+        // Non-sentient attacker (e.g., explosion, trap) - go curious toward the position.
+        // The world and some brush entities have no origin, there is nowhere to go for those.
+        EndInvestigation("damaged", false);
+        BeginInvestigation(
+            attacker->origin,
+            attacker->origin,
+            AI_EVENT_NONE,
+            Vector::DistanceSquared(attacker->origin, controlledEnt->origin),
+            BOT_INVESTIGATE_DAMAGE_MS
+        );
     }
 }
 
@@ -3274,8 +3542,7 @@ void BotController::GotKill(const Event& ev)
     m_enemy.enemy       = NULL;
     m_enemy.eyesTag     = -1;
     ResetPassiveSpotAwareness();
-    m_curious.time      = 0;
-    m_curious.scanUntil = 0;
+    EndInvestigation("got a kill", false);
 
     // Extend attack time briefly to allow scanning for new targets
     if (m_combat.attackTime) {

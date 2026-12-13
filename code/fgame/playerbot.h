@@ -341,21 +341,51 @@ struct BotEnemyState {
     }
 };
 
+enum class BotCuriousPhase {
+    Run,       // Running toward the area
+    Listen,    // Stopped once, looking toward the sound
+    Walk,      // Walking the remaining distance
+    LookAround // Arrived, sweeping the area before leaving
+};
+
 /**
  * @brief Curious state for investigating sounds/events.
  */
 struct BotCuriousState {
-    int    time               = 0;        // When curious state should expire
-    int    stimulusType       = 0;        // AI_EVENT_* that triggered curiosity
-    float  stimulusDistanceSq = 0.0f;     // Distance to the stimulus when it triggered
-    Vector lastPos            = vec_zero; // Last curious position investigated
-    Vector targetPos          = vec_zero; // Current position to investigate
-    Vector losProbePos        = vec_zero; // Probe result bot is actually moving toward (vec_zero = none)
-    int    scanUntil          = 0;        // Scan-pause timer: hold and look around until this time
+    int             time               = 0;        // When curious state should expire (0 = not investigating)
+    int             startTime          = 0;        // Start of the first investigation in a chain of retargets
+    int             stimulusType       = 0;        // AI_EVENT_* that triggered curiosity
+    float           stimulusDistanceSq = 0.0f;     // Distance to the stimulus when it triggered
+    Vector          heardPos           = vec_zero; // Where the sound was, used to recognize the same sound
+    Vector          targetPos          = vec_zero; // Approximate position the bot goes to
+    bool            targetResolved     = false;    // targetPos was checked against the ground and navigation
+    float           moveRadius         = 0.0f;     // 0 = move to targetPos, otherwise move near it
+    bool            moveIssued         = false;    // Approach move was requested and not cleared since
+    bool            moveRetried        = false;    // Approach move was reissued after ending too far away
+    BotCuriousPhase phase              = BotCuriousPhase::Run;
+    int             phaseUntil         = 0;        // End of the listening stop, the walk or the current look-around step
+    int             lookStep           = 0;        // Look-around steps started so far
+    float           lookBaseYaw        = 0.0f;     // Yaw the look-around sweeps around
+    float           lookSide           = 1.0f;     // Side the sweep starts with (1 or -1)
+    Vector          lookAngles         = vec_zero; // View angles of the current look-around step
+    // Not part of one investigation: a place this bot has just checked or could not reach
+    Vector ignorePos   = vec_zero;
+    int    ignoreUntil = 0;
 
     void reset()
     {
         *this = BotCuriousState();
+    }
+
+    // Forget the investigation but remember the place that was just checked
+    void clearInvestigation()
+    {
+        const Vector keepPos   = ignorePos;
+        const int    keepUntil = ignoreUntil;
+
+        reset();
+        ignorePos   = keepPos;
+        ignoreUntil = keepUntil;
     }
 };
 
@@ -449,6 +479,7 @@ enum class BotMoveClearReason {
     AttackExpired,
     CuriousExpired,
     CombatStop,
+    InvestigateListen,
     OverwatchAnchor,
     IdlePause,
     Reaction,
@@ -537,10 +568,20 @@ struct BotReactionState {
     Vector             lookPos          = vec_zero;
     int                lookUntil        = 0;
     BotMoveClearReason moveClearReason  = BotMoveClearReason::None;
+    int                nextGlanceTime   = 0; // Earliest time the bot may glance at a sound again
 
     void reset()
     {
         *this = BotReactionState();
+    }
+
+    // End the current look but keep the glance cooldown running
+    void clearLook()
+    {
+        const int keepGlanceTime = nextGlanceTime;
+
+        reset();
+        nextGlanceTime = keepGlanceTime;
     }
 };
 
@@ -806,6 +847,19 @@ private:
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
     void        StartCombatReactionDelay(void);
     Vector      ProbeLOSPosition(const Vector& targetPos);
+    bool        IsMovementScripted(void) const;
+    bool        IsInvestigating(void) const;
+    bool        CanInvestigate(const Vector& vPos) const;
+    Vector      ApproximateSoundPos(const Vector& vPos, float distance);
+    void        BeginInvestigation(
+               const Vector& heardPos, const Vector& approxPos, int iType, float fDistanceSquared, int durationMs
+           );
+    void        EndInvestigation(const char *reason, bool placeChecked);
+    void        ResolveInvestigationTarget(void);
+    void        SetInvestigationAim(BotCombatIntent& intent, bool lookAtSound);
+    void        AdvanceInvestigation(BotCombatIntent& intent);
+    bool        AdvanceLookAround(BotCombatIntent& intent);
+    void        GlanceToward(const Vector& lookPos);
     float       BotRandom(void);
     float       BotRandom(float n);
     float       BotCRandom(void);
@@ -833,7 +887,16 @@ public:
 
     void AimAtAimNode(void);
 
-    void NoticeEvent(Vector vPos, int iType, Entity *pEnt, float fDistanceSquared, float fRadiusSquared);
+    /**
+     * @brief Warn the bot of a sound.
+     *
+     * @param bMayInvestigate Whether an investigation slot is available for this bot.
+     * @return true if the bot is investigating this sound after the call.
+     */
+    bool NoticeEvent(
+        Vector vPos, int iType, Entity *pEnt, float fDistanceSquared, float fRadiusSquared, bool bMayInvestigate
+    );
+    bool IsInvestigatingNear(const Vector& vPos, float radius) const;
     void ClearEnemy(void);
 
     void SendCommand(const char *text);

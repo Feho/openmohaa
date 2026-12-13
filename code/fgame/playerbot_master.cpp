@@ -31,6 +31,18 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "scriptexception.h"
 #include "vehicleturret.h"
 #include "weaputils.h"
+#include "gamecvars.h"
+#include <algorithm>
+#include <vector>
+
+// Investigations of sounds heard within this distance of each other share the same slots
+static constexpr float BOT_INVESTIGATE_AREA_RADIUS = 1024.0f;
+
+struct BotSoundListener {
+    BotController *controller;
+    int            entnum;
+    float          distSq;
+};
 
 BotManager botManager;
 
@@ -112,10 +124,17 @@ void BotManager::BroadcastEvent(Entity *originator, Vector origin, int iType, fl
 
     r2 = Square(botRadius);
 
+    std::vector<BotSoundListener> listeners;
+    int                           numInvestigators = 0;
+
     const Container<BotController *>& controllers = getControllerManager().getControllers();
     for (i = 1; i <= controllers.NumObjects(); i++) {
         controller = controllers.ObjectAt(i);
-        ent        = controller->getControlledEntity();
+        if (controller->IsInvestigatingNear(origin, BOT_INVESTIGATE_AREA_RADIUS)) {
+            numInvestigators++;
+        }
+
+        ent = controller->getControlledEntity();
         if (!ent || ent == originator || ent->deadflag) {
             continue;
         }
@@ -139,7 +158,31 @@ void BotManager::BroadcastEvent(Entity *originator, Vector origin, int iType, fl
             continue;
         }
 
-        controller->NoticeEvent(origin, iType, originator, dist2, r2);
+        listeners.push_back({controller, ent->entnum, dist2});
+    }
+
+    // Nearest bots get the free slots; the entity number keeps equidistant bots in a fixed order
+    std::sort(
+        listeners.begin(),
+        listeners.end(),
+        [](const BotSoundListener& a, const BotSoundListener& b)
+        { return a.distSq != b.distSq ? a.distSq < b.distSq : a.entnum < b.entnum; }
+    );
+
+    const int   maxInvestigators    = g_bot_investigate_max->integer;
+    const float investigateRadiusSq = Square(Q_max(0.0f, g_bot_investigate_radius->value));
+
+    for (const BotSoundListener& listener : listeners) {
+        // Already counted, so it neither needs nor takes another slot
+        const bool hasSlot = listener.controller->IsInvestigatingNear(origin, BOT_INVESTIGATE_AREA_RADIUS);
+        const bool mayInvestigate =
+            maxInvestigators > 0
+            && (hasSlot || (numInvestigators < maxInvestigators && listener.distSq <= investigateRadiusSq));
+
+        if (listener.controller->NoticeEvent(origin, iType, originator, listener.distSq, r2, mayInvestigate)
+            && !hasSlot) {
+            numInvestigators++;
+        }
     }
 }
 

@@ -102,6 +102,29 @@ Controls how accurate bots are when shooting.
 
 The rate of degrees per second when turning.
 
+### `g_bot_investigate_max`
+
+- **Default**: 2
+- **Type**: integer
+
+#### Description
+
+The maximum number of bots that investigate sounds coming from the same area at the same time. The nearest bots are picked first.
+
+#### Usage
+
+- `0`: Bots never investigate sounds.
+- Higher values: More bots go and check the same area.
+
+### `g_bot_investigate_radius`
+
+- **Default**: 2048
+- **Type**: float (units)
+
+#### Description
+
+The maximum distance at which a bot investigates a sound. Other bots within this distance only glance toward it.
+
 ### `g_bot_instamsg_chance`
 
 - **Default**: 5

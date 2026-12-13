@@ -138,17 +138,22 @@ int BotBeliefMap::FindZoneForPos(const Vector& pos) const
 ====================
 AddBelief
 
-Add belief to a zone, clamping to [0.0, 1.0].
+Add belief to a zone, clamping to [0.0, maxBelief].
+A zone that is already at or above maxBelief is left alone.
 ====================
 */
-void BotBeliefMap::AddBelief(int zoneIndex, float amount)
+void BotBeliefMap::AddBelief(int zoneIndex, float amount, float maxBelief)
 {
     if (zoneIndex < 0 || zoneIndex >= m_zones.NumObjects()) {
         return;
     }
 
-    BeliefZone& zone    = m_zones.ObjectAt(zoneIndex + 1);
-    zone.belief         = Q_clamp_float(zone.belief + amount, 0.0f, 1.0f);
+    BeliefZone& zone = m_zones.ObjectAt(zoneIndex + 1);
+    if (maxBelief < 1.0f && zone.belief >= maxBelief) {
+        return;
+    }
+
+    zone.belief         = Q_clamp_float(zone.belief + amount, 0.0f, maxBelief);
     zone.lastUpdateTime = level.inttime;
 }
 
@@ -189,7 +194,7 @@ The weight depends on the event type, scaled by range falloff and the
 global event weight cvar.
 ====================
 */
-void BotBeliefMap::UpdateFromEvent(Vector pos, int iType, float fRangeFactor)
+void BotBeliefMap::UpdateFromEvent(Vector pos, int iType, float fRangeFactor, float maxBelief)
 {
     if (!m_bInitialized) {
         return;
@@ -230,7 +235,7 @@ void BotBeliefMap::UpdateFromEvent(Vector pos, int iType, float fRangeFactor)
     weight *= fRangeFactor * g_bot_belief_event_weight->value;
 
     int zoneIndex = FindZoneForPos(pos);
-    AddBelief(zoneIndex, weight);
+    AddBelief(zoneIndex, weight, maxBelief);
 
     // Spread 10% of the weight to each of the 4 direct neighbors so that events
     // near a zone boundary influence adjacent zones too, reducing "teleporty" patrol.
@@ -247,7 +252,7 @@ void BotBeliefMap::UpdateFromEvent(Vector pos, int iType, float fRangeFactor)
             int nx = x + dx[i];
             int ny = y + dy[i];
             if (nx >= 0 && nx < m_iGridWidth && ny >= 0 && ny < m_iGridHeight) {
-                AddBelief(ny * m_iGridWidth + nx, spread);
+                AddBelief(ny * m_iGridWidth + nx, spread, maxBelief);
             }
         }
     }

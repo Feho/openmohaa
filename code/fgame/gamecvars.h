@@ -360,6 +360,11 @@ extern cvar_t *g_bot_tactical_min_reach;
 extern cvar_t *g_bot_debug_tactical_spots;
 
 // Added in OPM
+//  Sound investigation: how many bots may check out a sound, and from how far
+extern cvar_t *g_bot_investigate_max;
+extern cvar_t *g_bot_investigate_radius;
+
+// Added in OPM
 //  Bot profile system: force all new bots to use a named profile for testing
 extern cvar_t *g_bot_profile_override;
 extern cvar_t *g_rankedserver;

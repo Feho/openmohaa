@@ -30,7 +30,8 @@ public:
     void Init(const Vector& worldMins, const Vector& worldMaxs, float cellSize);
     void Decay(float dt);
 
-    void UpdateFromEvent(Vector pos, int iType, float fRangeFactor);
+    // maxBelief caps how far the event can raise a zone; it never lowers one that is already higher.
+    void UpdateFromEvent(Vector pos, int iType, float fRangeFactor, float maxBelief = 1.0f);
     void UpdateFromSighting(Vector pos);
     void UpdateFromDeath(Vector pos);
     void SeedFromSpawnPoints(Player *player);
@@ -53,7 +54,7 @@ public:
 private:
     int   FindZoneForPos(const Vector& pos) const;
     bool  ResolveInvestigatePos(const Vector& centroid, Vector& investigatePos) const;
-    void  AddBelief(int zoneIndex, float amount);
+    void  AddBelief(int zoneIndex, float amount, float maxBelief = 1.0f);
     float GetDeathDecayRate() const;
 
     Container<BeliefZone> m_zones;
