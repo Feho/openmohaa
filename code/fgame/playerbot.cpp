@@ -58,8 +58,8 @@ static constexpr float BOT_SOUND_SAME_DIST = 512.0f;
 // Horizontal hearing error: fraction of the distance, and its cap
 static constexpr float BOT_SOUND_ERROR_FRACTION = 0.12f;
 static constexpr float BOT_SOUND_ERROR_MAX      = 384.0f;
-// Belief weight of a sound the bot does not investigate. Such sounds also stay below this fraction
-// of g_bot_belief_min_patrol, as repeated shots would otherwise still add up to a patrol target.
+// Belief weight of a sound the bot does not investigate, fights excepted. Such sounds also stay below
+// this fraction of g_bot_belief_min_patrol, as repeated ones would otherwise add up to a patrol target.
 static constexpr float BOT_SOUND_IDLE_BELIEF_SCALE = 0.25f;
 static constexpr float BOT_SOUND_IDLE_BELIEF_CAP   = 0.9f;
 
@@ -3218,14 +3218,19 @@ bool BotController::NoticeEvent(
     }
 
     // Changed in OPM
-    //  The belief map accumulates every heard sound, but one this bot does not
-    //  investigate must not become its next patrol target.
-    beliefMap.UpdateFromEvent(
-        approxPos,
-        iType,
-        fRangeFactor * BOT_SOUND_IDLE_BELIEF_SCALE,
-        g_bot_belief_min_patrol->value * BOT_SOUND_IDLE_BELIEF_CAP
-    );
+    //  The belief map accumulates every heard sound. Among those this bot does not
+    //  investigate, only a fight may become its next patrol target. Without that,
+    //  bots rarely meet once their spawn beliefs have faded.
+    if (iType == AI_EVENT_WEAPON_FIRE || iType == AI_EVENT_EXPLOSION) {
+        beliefMap.UpdateFromEvent(approxPos, iType, fRangeFactor);
+    } else {
+        beliefMap.UpdateFromEvent(
+            approxPos,
+            iType,
+            fRangeFactor * BOT_SOUND_IDLE_BELIEF_SCALE,
+            g_bot_belief_min_patrol->value * BOT_SOUND_IDLE_BELIEF_CAP
+        );
+    }
 
     if (isNoticed && distance <= g_bot_investigate_radius->value) {
         GlanceToward(approxPos);
