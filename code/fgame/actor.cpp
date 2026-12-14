@@ -4351,7 +4351,7 @@ void Actor::ShowInfo(float fDot, float fDist)
         Vector a = origin;
         a.z += maxs.z + 2;
 
-        str sAnimThreadFile = m_pAnimThread ? m_pAnimThread->FileName() : "(null)";
+        str sAnimThreadFile = m_pAnimThread ? m_pAnimThread->FileName() : str("(null)");
 
         G_DebugString(
             a,

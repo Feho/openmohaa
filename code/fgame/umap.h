@@ -68,7 +68,7 @@ public:
     const char *getKeyByIndex(int index) const;
     Type&       getValueByIndex(unsigned index);
 
-    ~UMap<Type>();
+    ~UMap();
 
     UMap(Type defaultvalue, unsigned tablesize = 64)
         : m_defaultvalue(defaultvalue)
@@ -127,7 +127,7 @@ public:
 };
 
 template<class Type>
-UMap<Type>::~UMap<Type>()
+UMap<Type>::~UMap()
 {
     Clear();
     delete m_heads;

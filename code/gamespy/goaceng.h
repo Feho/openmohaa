@@ -307,19 +307,19 @@ int ServerGetQueryPort(GServer server);
 ------------------
 Returns the value for the specified key. If the key does not exist for the
 given server, the default value is returned */
-char *ServerGetStringValue(GServer server, char *key, char *sdefault);
-int ServerGetIntValue(GServer server, char *key, int idefault);
-double ServerGetFloatValue(GServer server, char *key, double fdefault);
-gbool ServerGetBoolValue(GServer server, char *key, gbool bdefault);
+const char *ServerGetStringValue(GServer server, const char *key, const char *sdefault);
+int ServerGetIntValue(GServer server, const char *key, int idefault);
+double ServerGetFloatValue(GServer server, const char *key, double fdefault);
+gbool ServerGetBoolValue(GServer server, const char *key, gbool bdefault);
 
 
 /* ServerGetPlayer[]Value
 ------------------
 Returns the value for the specified key on the specified player. If the key does not exist for the
 given server, the default value is returned */
-char *ServerGetPlayerStringValue(GServer server, int playernum, char *key, char *sdefault);
-int ServerGetPlayerIntValue(GServer server, int playernum, char *key, int idefault);
-double ServerGetPlayerFloatValue(GServer server, int playernum, char *key, double fdefault);
+const char *ServerGetPlayerStringValue(GServer server, int playernum, const char *key, const char *sdefault);
+int ServerGetPlayerIntValue(GServer server, int playernum, const char *key, int idefault);
+double ServerGetPlayerFloatValue(GServer server, int playernum, const char *key, double fdefault);
 
 /* ServerEnumKeys 
 -----------------

@@ -220,7 +220,7 @@ int UIInstantAction::GetServerIndex(int maxPing, int gameType)
     for (i = 0; i < numFoundServers; i++) {
         const IAServer_t& IAServer = servers[i];
 
-        char *gameVer;
+        const char *gameVer;
         float fGameVer;
         int   ping;
         int   numPlayers;
@@ -399,7 +399,7 @@ void UIInstantAction::FindServer()
 
 void UIInstantAction::Connect(Event *ev)
 {
-    char *gameVer;
+    const char *gameVer;
     float fGameVer;
     bool  bDiffVersion;
     char  command[256];

@@ -237,7 +237,7 @@ int ServerGetQueryPort(GServer server)
     return server->port;
 }
 
-static GKeyValuePair *ServerRuleLookup(GServer server, char *key)
+static GKeyValuePair *ServerRuleLookup(GServer server, const char *key)
 {
     GKeyValuePair kvp;
     char **keyindex;
@@ -251,7 +251,7 @@ static GKeyValuePair *ServerRuleLookup(GServer server, char *key)
 /* ServerGet[]Value
 ------------------
 Returns the value for the specified key. */
-char *ServerGetStringValue(GServer server, char *key, char *sdefault)
+const char *ServerGetStringValue(GServer server, const char *key, const char *sdefault)
 {
     GKeyValuePair *kv;
 
@@ -263,7 +263,7 @@ char *ServerGetStringValue(GServer server, char *key, char *sdefault)
     return kv->value;
 }
 
-int ServerGetIntValue(GServer server, char *key, int idefault)
+int ServerGetIntValue(GServer server, const char *key, int idefault)
 {
     GKeyValuePair *kv;
 
@@ -276,7 +276,7 @@ int ServerGetIntValue(GServer server, char *key, int idefault)
 
 }
 
-double ServerGetFloatValue(GServer server, char *key, double fdefault)
+double ServerGetFloatValue(GServer server, const char *key, double fdefault)
 {
     GKeyValuePair *kv;
 
@@ -286,7 +286,7 @@ double ServerGetFloatValue(GServer server, char *key, double fdefault)
     return atof(kv->value);
 }
 
-gbool ServerGetBoolValue(GServer server, char *key, gbool bdefault)
+gbool ServerGetBoolValue(GServer server, const char *key, gbool bdefault)
 {
     GKeyValuePair *kv;
 
@@ -302,14 +302,14 @@ gbool ServerGetBoolValue(GServer server, char *key, gbool bdefault)
     return 1;
 }
 
-char *ServerGetPlayerStringValue(GServer server, int playernum, char *key, char *sdefault)
+const char *ServerGetPlayerStringValue(GServer server, int playernum, const char *key, const char *sdefault)
 {
     char newkey[32];
     
     sprintf(newkey,"%s_%d",key,playernum);
     return ServerGetStringValue(server, newkey, sdefault);
 }
-int ServerGetPlayerIntValue(GServer server, int playernum, char *key, int idefault)
+int ServerGetPlayerIntValue(GServer server, int playernum, const char *key, int idefault)
 {
     char newkey[32];
     
@@ -317,7 +317,7 @@ int ServerGetPlayerIntValue(GServer server, int playernum, char *key, int idefau
     return ServerGetIntValue(server, newkey, idefault);
 
 }
-double ServerGetPlayerFloatValue(GServer server, int playernum, char *key, double fdefault)
+double ServerGetPlayerFloatValue(GServer server, int playernum, const char *key, double fdefault)
 {
     char newkey[32];
     
