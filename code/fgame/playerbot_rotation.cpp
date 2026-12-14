@@ -168,11 +168,31 @@ void BotRotation::TurnThink(usercmd_t& botcmd, usereyes_t& eyeinfo)
         m_vCurrentAng[PITCH] -= 360;
     }
 
+    WriteAngles(botcmd, eyeinfo);
+}
+
+void BotRotation::WriteAngles(usercmd_t& botcmd, usereyes_t& eyeinfo) const
+{
     eyeinfo.angles[0] = m_vCurrentAng[0];
     eyeinfo.angles[1] = m_vCurrentAng[1];
     botcmd.angles[0]  = ANGLE2SHORT(m_vCurrentAng[0]) - controlledEntity->client->ps.delta_angles[0];
     botcmd.angles[1]  = ANGLE2SHORT(m_vCurrentAng[1]) - controlledEntity->client->ps.delta_angles[1];
     botcmd.angles[2]  = ANGLE2SHORT(m_vCurrentAng[2]) - controlledEntity->client->ps.delta_angles[2];
+}
+
+void BotRotation::ApplyAngles(usercmd_t& botcmd, usereyes_t& eyeinfo, const Vector& vAngles)
+{
+    m_vCurrentAng        = vAngles;
+    m_vCurrentAng[PITCH] = AngleNormalize180(vAngles[PITCH]);
+    m_vCurrentAng[YAW]   = AngleMod(vAngles[YAW]);
+    m_vTargetAng         = m_vCurrentAng;
+    m_vPrevTargetAng     = m_vCurrentAng;
+    m_vAngDelta          = vec_zero;
+    m_vAngSpeed          = vec_zero;
+    m_bOvershootPhase    = false;
+    m_fSettleFrac        = 1.0f;
+
+    WriteAngles(botcmd, eyeinfo);
 }
 
 /*

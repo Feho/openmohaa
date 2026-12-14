@@ -64,6 +64,7 @@ void BotManager::Init()
 
 void BotManager::Cleanup()
 {
+    m_sequenceManager.Cleanup();
     botControllerManager.Cleanup();
     m_tacticalMemory.Cleanup();
     m_nextTacticalRevalidateTime = 0;
@@ -71,6 +72,8 @@ void BotManager::Cleanup()
 
 void BotManager::Frame()
 {
+    // Before the bots move, so that everybody is recorded after the last command and its result
+    m_sequenceManager.Frame();
     botControllerManager.ThinkControllers();
 
     if (level.inttime >= m_nextTacticalRevalidateTime) {
@@ -194,4 +197,9 @@ BotControllerManager& BotManager::getControllerManager()
 BotTacticalMemory& BotManager::GetTacticalMemory()
 {
     return m_tacticalMemory;
+}
+
+BotSequenceManager& BotManager::GetSequenceManager()
+{
+    return m_sequenceManager;
 }

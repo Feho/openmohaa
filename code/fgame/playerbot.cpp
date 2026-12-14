@@ -96,6 +96,10 @@ static constexpr float BOT_INVESTIGATE_ARRIVE_NEAR_DIST = 640.0f;
 static constexpr float BOT_INVESTIGATE_MIN_AIM_DIST = 128.0f;
 static constexpr float BOT_INVESTIGATE_GROUND_DIST  = 256.0f;
 
+// Time to stand up again after a recorded sequence, as there may be no room for it at once
+static constexpr int BOT_SEQUENCE_STAND_UP_MS    = 10000;
+static constexpr int BOT_SEQUENCE_STAND_RETRY_MS = 250;
+
 static void BotSetMoveClearReason(BotMoveClearReason& current, BotMoveClearReason requested)
 {
     if (current == BotMoveClearReason::None) {
@@ -149,6 +153,8 @@ BotController::BotController()
 
 BotController::~BotController()
 {
+    StopSequence("the bot was removed");
+
     if (controlledEnt) {
         botManager.GetTacticalMemory().ReleaseOccupant(controlledEnt->entnum);
         controlledEnt->delegate_gotKill.Remove(delegateHandle_gotKill);
@@ -331,6 +337,8 @@ const char *BotController::GetTacticalModeName(BotTacticalMode mode) const
         return "Idle";
     case BotTacticalMode::Overwatch:
         return "Overwatch";
+    case BotTacticalMode::Sequence:
+        return "Sequence";
     default:
         return "None";
     }
@@ -369,6 +377,8 @@ const char *BotController::GetMoveClearReasonName(BotMoveClearReason reason) con
         return "ScriptHold";
     case BotMoveClearReason::ScriptMoveComplete:
         return "ScriptMoveComplete";
+    case BotMoveClearReason::Sequence:
+        return "Sequence";
     case BotMoveClearReason::None:
     default:
         return "None";
@@ -399,6 +409,16 @@ BotMoveClearReason BotController::RefreshPerceptionState(void)
         m_reaction.clearLook();
     }
 
+    if (m_sequence.IsActive()) {
+        // A live sequence only yields to a threat, a rehearsed one ignores everything
+        if (m_sequence.IsLive()) {
+            RefreshAttackState();
+            RefreshGrenadeState();
+        }
+        CheckSequenceInterruption();
+        return BotMoveClearReason::None;
+    }
+
     BotMoveClearReason moveClearReason = RefreshAttackState();
     BotSetMoveClearReason(moveClearReason, RefreshCuriousState());
     RefreshGrenadeState();
@@ -421,7 +441,9 @@ BotPerceptionSnapshot BotController::BuildPerceptionSnapshot(void) const
         || (m_grenade.avoidTime > level.inttime);
     snapshot.overwatchActive =
         m_overwatch.dwellUntil && (!m_overwatch.committedSince || m_overwatch.dwellUntil > level.inttime);
-    snapshot.idleActive      = !snapshot.curiousActive && !snapshot.attackActive && !snapshot.overwatchActive;
+    snapshot.sequenceActive = m_sequence.IsActive();
+    snapshot.idleActive =
+        !snapshot.curiousActive && !snapshot.attackActive && !snapshot.overwatchActive && !snapshot.sequenceActive;
     snapshot.moving            = movement.IsMoving();
     snapshot.anchorActive      = snapshot.overwatchActive;
     snapshot.anchorDistSq      = FLT_MAX;
@@ -482,7 +504,9 @@ BotMoveClearReason BotController::UpdateModeTransitions(const BotPerceptionSnaps
     }
 
     BotTacticalMode nextTactical = BotTacticalMode::None;
-    if (snapshot.overwatchActive) {
+    if (snapshot.sequenceActive) {
+        nextTactical = BotTacticalMode::Sequence;
+    } else if (snapshot.overwatchActive) {
         nextTactical = BotTacticalMode::Overwatch;
     } else if (snapshot.idleActive) {
         nextTactical = BotTacticalMode::Idle;
@@ -1598,7 +1622,7 @@ bool BotController::CanInvestigate(const Vector& vPos) const
     }
 
     if (m_combat.attackTime > level.inttime || m_grenade.avoidTime > level.inttime || m_overwatch.dwellUntil
-        || IsMovementScripted()) {
+        || IsMovementScripted() || m_sequence.IsActive()) {
         return false;
     }
 
@@ -1877,7 +1901,7 @@ bool BotController::AdvanceLookAround(BotCombatIntent& intent)
 void BotController::GlanceToward(const Vector& lookPos)
 {
     if (level.inttime < m_reaction.nextGlanceTime || m_reaction.lookUntil > level.inttime || IsInvestigating()
-        || m_combat.attackTime > level.inttime) {
+        || m_combat.attackTime > level.inttime || m_sequence.IsActive()) {
         return;
     }
 
@@ -1902,6 +1926,181 @@ void BotController::GlanceToward(const Vector& lookPos)
     }
 }
 
+// Added in OPM
+//  Recorded sequences
+
+bool BotController::IsScriptControlled(void) const
+{
+    return IsMovementScripted() || m_scriptControl.posture != BotScriptPosture::None || m_scriptControl.hasLookTarget
+        || m_scriptControl.hasWatchTarget || m_scriptControl.primaryFire || m_scriptControl.secondaryFire
+        || m_scriptControl.useButton;
+}
+
+bool BotController::IsPlayingSequence(void) const
+{
+    return m_sequence.IsActive();
+}
+
+bool BotController::PlaySequence(
+    std::shared_ptr<const BotSequence> sequence, bool live, const BotSequenceCaller& caller, str& error
+)
+{
+    if (!sequence || sequence->samples.empty()) {
+        error = "the sequence is empty";
+        return false;
+    }
+
+    if (!controlledEnt || controlledEnt->IsDead() || controlledEnt->IsSpectator()
+        || controlledEnt->GetTeam() == TEAM_NONE || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
+        error = "the bot is not alive";
+        return false;
+    }
+
+    if (IsScriptControlled()) {
+        error = "the bot is controlled by a script";
+        return false;
+    }
+
+    StopSequence("replaced by another sequence");
+
+    // Drop the current activity, including anything that would interrupt the sequence later
+    ClearEnemy();
+    EndInvestigation("playing a sequence", false);
+    ClearOverwatchAnchor("playing a sequence", false);
+    m_grenade.reset();
+    m_idle.reset();
+    m_reaction.clearLook();
+    m_sequenceRecovery.reset();
+
+    m_sequence.Start(std::move(sequence), live, caller, controlledEnt);
+    caller.Print(
+        "%s plays '%s'%s: walking to the start point, %.0f units away",
+        controlledEnt->client->pers.netname,
+        m_sequence.GetSequence()->name.c_str(),
+        live ? " (live)" : "",
+        (m_sequence.GetSequence()->samples.front().origin - controlledEnt->origin).length()
+    );
+    return true;
+}
+
+void BotController::StopSequence(const char *reason)
+{
+    EndSequence(BotSequenceResult::Aborted, reason);
+}
+
+void BotController::CheckSequenceInterruption(void)
+{
+    if (IsScriptControlled()) {
+        StopSequence("script control");
+    } else if (m_sequence.IsLive()) {
+        if (m_combat.attackTime > level.inttime) {
+            StopSequence("enemy spotted");
+        } else if (m_grenade.grenade || m_grenade.avoidTime > level.inttime) {
+            StopSequence("grenade nearby");
+        }
+    }
+}
+
+// Report the result and leave nothing of the sequence behind. Every way out comes through here.
+void BotController::EndSequence(BotSequenceResult result, const char *reason)
+{
+    if (!m_sequence.IsActive()) {
+        return;
+    }
+
+    const BotSequenceFidelity& fidelity = m_sequence.GetFidelity();
+    const BotSequence         *sequence = m_sequence.GetSequence();
+    const bool                 finished = result == BotSequenceResult::Completed;
+    const char                *botName  = controlledEnt ? controlledEnt->client->pers.netname : "bot";
+
+    if (fidelity.frames) {
+        m_sequence.GetCaller().Print(
+            "%s %s '%s'%s%s: position error mean %.1f max %.1f, yaw error mean %.1f max %.1f, stance mismatch %d ms, "
+            "played %.1f s of %.1f s recorded",
+            botName,
+            finished ? "completed" : "aborted",
+            sequence->name.c_str(),
+            finished ? "" : ", ",
+            finished ? "" : reason,
+            fidelity.errorSum / fidelity.frames,
+            fidelity.errorMax,
+            fidelity.yawErrorSum / fidelity.frames,
+            fidelity.yawErrorMax,
+            fidelity.stanceMismatchMs,
+            fidelity.playedMs / 1000.0f,
+            sequence->Duration() / 1000.0f
+        );
+    } else {
+        m_sequence.GetCaller().Print("%s aborted '%s' before the start: %s", botName, sequence->name.c_str(), reason);
+    }
+
+    m_sequence.Stop();
+
+    m_botCmd.forwardmove = 0;
+    m_botCmd.rightmove   = 0;
+    m_botCmd.upmove      = 0;
+    m_botCmd.buttons &= ~(BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT | BUTTON_USE);
+    m_botCmd.buttons |= BUTTON_RUN;
+
+    m_sequenceRecovery.reset();
+    m_sequenceRecovery.clearMove    = true;
+    m_sequenceRecovery.standUpUntil = level.inttime + BOT_SEQUENCE_STAND_UP_MS;
+}
+
+// The crouch key toggles the stance, so a bot that was crouching in a sequence stays so until it is pressed again
+void BotController::RecoverFromSequence(const BotResolvedCommand& command)
+{
+    if (!m_sequenceRecovery.standUpUntil) {
+        return;
+    }
+
+    if (controlledEnt->maxs.z > CROUCH_RUN_MAXS_Z || command.upmove < 0
+        || m_scriptControl.posture != BotScriptPosture::None || level.inttime >= m_sequenceRecovery.standUpUntil) {
+        m_sequenceRecovery.standUpUntil = 0;
+        return;
+    }
+
+    if (controlledEnt->groundentity && level.inttime >= m_sequenceRecovery.nextPress) {
+        m_sequenceRecovery.nextPress = level.inttime + BOT_SEQUENCE_STAND_RETRY_MS;
+        m_botCmd.upmove              = -127;
+    }
+}
+
+BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
+{
+    BotTacticalIntent intent;
+    intent.reset();
+
+    const char             *reason = "";
+    const BotSequenceResult result = m_sequence.Advance(controlledEnt, movement.IsMoving(), intent.sequence, reason);
+
+    if (result != BotSequenceResult::Running) {
+        EndSequence(result, reason);
+        m_sequenceRecovery.clearMove = false;
+        intent.reset();
+        intent.moveClearReason = BotMoveClearReason::Sequence;
+        return intent;
+    }
+
+    intent.mode        = BotTacticalMode::Sequence;
+    intent.attackLeft  = BotButtonAction::Clear;
+    intent.attackRight = BotButtonAction::Clear;
+
+    if (intent.sequence.direct) {
+        intent.run             = intent.sequence.run;
+        intent.moveClearReason = BotMoveClearReason::Sequence;
+    } else {
+        intent.aimType = BotAimDirective::AimAlongPath;
+        if (intent.sequence.moveToStart) {
+            intent.moveType    = BotMoveRequestType::MoveTo;
+            intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
+            intent.moveTarget  = intent.sequence.startPos;
+        }
+    }
+
+    return intent;
+}
+
 BotHazardIntent BotController::BuildHazardIntent(const BotPerceptionSnapshot& snapshot)
 {
     BotHazardIntent intent;
@@ -1924,6 +2123,10 @@ BotHazardIntent BotController::BuildHazardIntent(const BotPerceptionSnapshot& sn
 
 BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPerceptionSnapshot& snapshot)
 {
+    if (snapshot.sequenceActive) {
+        return AdvanceSequenceAndBuildIntent();
+    }
+
     BotTacticalIntent intent;
     intent.reset();
 
@@ -2241,6 +2444,13 @@ BotResolvedCommand BotController::ResolveIntents(
         resolved.attackLeft          = tactical.attackLeft;
         resolved.attackRight         = tactical.attackRight;
 
+        if (tactical.sequence.direct) {
+            resolved.sequence  = tactical.sequence;
+            resolved.rightmove = tactical.sequence.rightmove;
+            resolved.upmove    = tactical.sequence.upmove;
+            resolved.leanDir   = tactical.sequence.lean;
+        }
+
         if (resolved.moveType == BotMoveRequestType::None && tactical.moveType != BotMoveRequestType::None) {
             resolved.moveType     = tactical.moveType;
             resolved.stuckPolicy  = tactical.stuckPolicy;
@@ -2451,7 +2661,7 @@ void BotController::DebugResolvedCommand(const BotResolvedCommand& command) cons
 
 void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
 {
-    m_botCmd.forwardmove = 0;
+    m_botCmd.forwardmove = command.sequence.direct ? command.sequence.forwardmove : 0;
     m_botCmd.rightmove   = command.rightmove;
     m_botCmd.upmove      = command.upmove;
 
@@ -2493,6 +2703,10 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         break;
     }
 
+    if (command.sequence.direct) {
+        rotation.ApplyAngles(m_botCmd, m_botEyes, command.sequence.angles);
+    }
+
     ApplyButtonAction(BUTTON_ATTACKLEFT, command.attackLeft);
     ApplyButtonAction(BUTTON_ATTACKRIGHT, command.attackRight);
     ApplyButtonAction(BUTTON_USE, command.useButton);
@@ -2524,6 +2738,7 @@ void BotController::UpdateBotStates(void)
     m_botCmd.serverTime = level.svsTime;
 
     if (g_bot_manualmove->integer) {
+        StopSequence("g_bot_manualmove is set");
         m_botCmd.buttons     = 0;
         m_botCmd.forwardmove = m_botCmd.rightmove = m_botCmd.upmove = 0;
         return;
@@ -2533,6 +2748,8 @@ void BotController::UpdateBotStates(void)
 
     if (controlledEnt->GetTeam() == TEAM_NONE || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
         float time;
+
+        StopSequence("the bot left its team");
 
         // Add some delay to avoid telefragging
         time = controlledEnt->entnum / 20.0;
@@ -2549,6 +2766,8 @@ void BotController::UpdateBotStates(void)
     }
 
     if (controlledEnt->IsDead() || controlledEnt->IsSpectator()) {
+        StopSequence("the bot died");
+
         // The bot should respawn
         m_botCmd.buttons ^= BUTTON_ATTACKLEFT;
         return;
@@ -2566,6 +2785,10 @@ void BotController::UpdateBotStates(void)
     beliefMap.ClearZonesVisibleFrom(controlledEnt, m_profile.spotPeripheralFov);
 
     BotMoveClearReason perceptionClearReason = RefreshPerceptionState();
+    if (m_sequenceRecovery.clearMove) {
+        m_sequenceRecovery.clearMove = false;
+        BotSetMoveClearReason(perceptionClearReason, BotMoveClearReason::Sequence);
+    }
     BotPerceptionSnapshot snapshot = BuildPerceptionSnapshot();
     BotMoveClearReason transitionClearReason = UpdateModeTransitions(snapshot);
     BotCombatIntent    combat   = AdvanceCombatStateAndBuildIntent(snapshot);
@@ -2576,10 +2799,20 @@ void BotController::UpdateBotStates(void)
     ApplyScriptControl(command);
     ExecuteResolvedCommand(command);
 
-    movement.MoveThink(m_botCmd);
-    rotation.TurnThink(m_botCmd, m_botEyes);
-    if (!ScriptControlsUse()) {
-        CheckUse();
+    if (command.sequence.direct) {
+        // The command already holds the exact keys and view of the sequence
+        if (command.sequence.openDoor) {
+            CheckUse(true);
+        } else {
+            m_botCmd.buttons &= ~BUTTON_USE;
+        }
+    } else {
+        movement.MoveThink(m_botCmd);
+        rotation.TurnThink(m_botCmd, m_botEyes);
+        RecoverFromSequence(command);
+        if (!ScriptControlsUse()) {
+            CheckUse();
+        }
     }
 
     CheckValidWeapon();
@@ -2633,7 +2866,7 @@ void BotController::ApplyProfilePrimaryWeapon(bool force)
     }
 }
 
-void BotController::CheckUse(void)
+void BotController::CheckUse(bool blockedByDoor)
 {
     Vector  dir;
     Vector  start;
@@ -2660,12 +2893,12 @@ void BotController::CheckUse(void)
 
     if (trace.ent->entity->IsSubclassOfDoor()) {
         Door *door = static_cast<Door *>(trace.ent->entity);
-        if (door->isOpen()) {
+        if (door->isOpen() && !blockedByDoor) {
             // Don't use an open door
             m_botCmd.buttons &= ~BUTTON_USE;
             return;
         }
-    } else if (trace.ent->entity->isSubclassOf(FuncLadder)) {
+    } else if (!blockedByDoor && trace.ent->entity->isSubclassOf(FuncLadder)) {
         FuncLadder *ladder = static_cast<FuncLadder *>(trace.ent->entity);
         if (ladder->IsClaimedByOther(controlledEnt)) {
             movement.SetWaitingForLadder(ladder);
@@ -2908,6 +3141,7 @@ int BotController::ScriptHoldPositionAt(const Vector& target, float duration, fl
 
 void BotController::ScriptStop(void)
 {
+    StopSequence("script control");
     FinishActiveScriptCommand(BotScriptCommandStatus::Cancelled);
     m_scriptControl.moveType    = BotScriptMoveType::None;
     m_scriptControl.moveStarted = false;
@@ -3033,6 +3267,7 @@ void BotController::ScriptReload(void)
 
 void BotController::ScriptReleaseControl(void)
 {
+    StopSequence("script control");
     FinishActiveScriptCommand(BotScriptCommandStatus::Cancelled);
 
     if (m_scriptControl.posture == BotScriptPosture::Crouch || m_scriptControl.posture == BotScriptPosture::Prone) {
@@ -3359,6 +3594,8 @@ void BotController::UseWeaponWithAmmo()
 
 void BotController::Spawned(void)
 {
+    StopSequence("the bot respawned");
+    m_sequenceRecovery.reset();
     FinishActiveScriptCommand(BotScriptCommandStatus::Cancelled);
     m_randomSeed = ((controlledEnt ? controlledEnt->entnum : 0) + 1) * 1103515245u ^ level.inttime;
     ClearEnemy();
@@ -3413,6 +3650,7 @@ void BotController::Killed(const Event& ev)
 {
     Entity *attacker;
 
+    StopSequence("the bot died");
     EndInvestigation("killed", false);
     ClearOverwatchAnchor("killed", false);
     ScriptReleaseControl();
@@ -3483,6 +3721,13 @@ void BotController::Damaged(const Event& ev)
 
     // Update belief map with attacker position - high confidence
     beliefMap.UpdateFromEvent(attacker->origin, AI_EVENT_WEAPON_FIRE, 1.0f);
+
+    if (m_sequence.IsActive()) {
+        if (!m_sequence.IsLive()) {
+            return;
+        }
+        StopSequence("damaged");
+    }
 
     // If we already have this enemy targeted and can see them, don't interrupt
     if (m_enemy.enemy == sentAttacker && m_combat.lastSeenTime == level.inttime) {

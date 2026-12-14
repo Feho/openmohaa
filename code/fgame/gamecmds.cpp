@@ -73,6 +73,7 @@ consolecmd_t G_ConsoleCmds[] = {
     {"addbot",          G_AddBotCommand,      qfalse},
     {"addbotnamed",     G_AddBotNamedCommand, qfalse},
     {"removebot",       G_RemoveBotCommand,   qfalse},
+    {"botseq",          G_BotSeqCommand,      qtrue },
 #ifdef _DEBUG
     {"bot",             G_BotCommand,         qfalse},
 #endif
@@ -696,6 +697,12 @@ qboolean G_RemoveBotCommand(gentity_t *ent)
     totalnumbots = sv_numbots->integer - Q_min(numbots, sv_numbots->integer);
 
     gi.cvar_set("sv_numbots", va("%d", totalnumbots));
+    return qtrue;
+}
+
+qboolean G_BotSeqCommand(gentity_t *ent)
+{
+    botManager.GetSequenceManager().ProcessCommand(ent);
     return qtrue;
 }
 

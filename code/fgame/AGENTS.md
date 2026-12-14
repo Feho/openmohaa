@@ -13,6 +13,7 @@ The active bot system lives primarily in:
 - `playerbot_strategy.h` / `playerbot_strategy.cpp`: strategy helpers layered on top of controller state.
 - `playerbot_profile.h` / `playerbot_profile.cpp`: `BotProfile` and `BotProfileManager` — per-bot behavioral parameters loaded from `main/bots/profiles/*.cfg`.
 - `playerbot_tactical_memory.h` / `playerbot_tactical_memory.cpp`: `BotTacticalMemory` — overwatch spot storage and scoring, shared across both teams per map.
+- `playerbot_sequence.h` / `playerbot_sequence.cpp`: recorded sequences — `BotSequenceManager` (recorder, `.seq` files, `botseq` command) and `BotSequencePlayback` (track following, executed through `BotTacticalMode::Sequence`).
 - `playerbot_master.cpp`: controller manager ownership and ticking.
 - `g_bot.cpp` / `g_bot.h`: bot creation, restoration, removal, and game-facing glue.
 

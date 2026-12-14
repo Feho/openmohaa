@@ -4722,6 +4722,10 @@ void Player::ClientThink(void)
 
     last_ucmd = *current_ucmd;
 
+    // Added in OPM
+    //  Several commands can come in one server frame
+    botManager.GetSequenceManager().NoticeUsercmd(this, last_ucmd);
+
     new_buttons = current_ucmd->buttons & ~buttons;
     if (new_buttons & G_GetWeaponCommandMask()) {
         // Fixed in OPM

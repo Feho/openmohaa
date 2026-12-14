@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "navigation_path.h"
 #include "playerbot_beliefs.h"
 #include "playerbot_profile.h"
+#include "playerbot_sequence.h"
 #include "playerbot_tactical_memory.h"
 
 typedef struct nodeAttract_s {
@@ -257,6 +258,16 @@ public:
     //  behave identically to the pre-profile baseline.
     void SetAimParameters(float turnSpeed, float aimNoise, float aimOvershoot, float aimSettleSpeed);
 
+    /**
+     * @brief Look exactly at these angles in this frame, without any aim dynamics.
+     *
+     * Also makes them the starting point of the next TurnThink.
+     */
+    void ApplyAngles(usercmd_t& botcmd, usereyes_t& eyeinfo, const Vector& vAngles);
+
+private:
+    void WriteAngles(usercmd_t& botcmd, usereyes_t& eyeinfo) const;
+
 private:
     SafePtr<Player> controlledEntity;
 
@@ -457,7 +468,8 @@ enum class BotEngagementMode {
 enum class BotTacticalMode {
     None,
     Idle,
-    Overwatch
+    Overwatch,
+    Sequence // Following a recorded sequence
 };
 
 enum class BotHazardMode {
@@ -484,7 +496,8 @@ enum class BotMoveClearReason {
     IdlePause,
     Reaction,
     ScriptHold,
-    ScriptMoveComplete
+    ScriptMoveComplete,
+    Sequence
 };
 
 enum class BotAimDirective {
@@ -585,11 +598,26 @@ struct BotReactionState {
     }
 };
 
+/**
+ * @brief What is left to undo after a sequence, whichever way it ended.
+ */
+struct BotSequenceRecovery {
+    bool clearMove    = false; // Drop the path to the start point
+    int  standUpUntil = 0;     // Try to stand up until then
+    int  nextPress    = 0;     // Next press of the crouch key
+
+    void reset()
+    {
+        *this = BotSequenceRecovery();
+    }
+};
+
 struct BotPerceptionSnapshot {
     bool  attackActive;
     bool  curiousActive;
     bool  grenadeActive;
     bool  overwatchActive;
+    bool  sequenceActive;
     bool  idleActive;
     bool  moving;
     bool  anchorActive;
@@ -680,6 +708,7 @@ struct BotTacticalIntent {
     bool               anchorReturning;
     bool               lockPosition; // Prevent engagement movement from overwriting anchor travel or hold
     bool               updatedLastFireTime;
+    BotSequenceFrame   sequence;
 
     void reset()
     {
@@ -701,6 +730,7 @@ struct BotTacticalIntent {
         anchorReturning     = false;
         lockPosition        = false;
         updatedLastFireTime = false;
+        sequence.reset();
     }
 };
 
@@ -727,6 +757,7 @@ struct BotResolvedCommand {
     BotMoveClearReason moveClearReason;
     bool               visibleEnemy;
     bool               updatedLastFireTime;
+    BotSequenceFrame   sequence; // When direct, replaces the pathing and the aim model for this frame
 
     void reset()
     {
@@ -752,6 +783,7 @@ struct BotResolvedCommand {
         moveClearReason     = BotMoveClearReason::None;
         visibleEnemy        = false;
         updatedLastFireTime = false;
+        sequence.reset();
     }
 };
 
@@ -775,6 +807,9 @@ private:
     BotOverwatchState m_overwatch;
     BotIdleBehavior   m_idle;
     BotReactionState  m_reaction;
+
+    BotSequencePlayback m_sequence;
+    BotSequenceRecovery m_sequenceRecovery;
 
     // Input
     usercmd_t  m_botCmd;
@@ -806,7 +841,7 @@ private:
     void    UseWeaponWithAmmo(void);
     void    ApplyProfilePrimaryWeapon(bool force = false);
 
-    void CheckUse(void);
+    void CheckUse(bool blockedByDoor = false);
     bool CheckWindows(Vector *outWindowPos = nullptr, Vector *outLookDir = nullptr);
     void CheckValidWeapon(void);
 
@@ -860,6 +895,11 @@ private:
     void        AdvanceInvestigation(BotCombatIntent& intent);
     bool        AdvanceLookAround(BotCombatIntent& intent);
     void        GlanceToward(const Vector& lookPos);
+    bool        IsScriptControlled(void) const;
+    void        CheckSequenceInterruption(void);
+    BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
+    void        EndSequence(BotSequenceResult result, const char *reason);
+    void        RecoverFromSequence(const BotResolvedCommand& command);
     float       BotRandom(void);
     float       BotRandom(float n);
     float       BotCRandom(void);
@@ -919,6 +959,19 @@ public:
     void ScriptReload(void);
     void ScriptReleaseControl(void);
     bool ScriptControlsUse(void) const;
+
+    /**
+     * @brief Walk to the start of a recorded sequence, then reproduce it.
+     *
+     * @param live Whether enemies, damage and grenades end the playback. Otherwise the bot ignores them.
+     * @param error Why it cannot be played.
+     */
+    bool PlaySequence(
+        std::shared_ptr<const BotSequence> sequence, bool live, const BotSequenceCaller& caller, str& error
+    );
+    void StopSequence(const char *reason);
+    bool IsPlayingSequence(void) const;
+
     const char *ScriptCommandStatus(int commandId) const;
 
     void Think();
@@ -972,6 +1025,7 @@ public:
 public:
     BotControllerManager& getControllerManager();
     BotTacticalMemory&    GetTacticalMemory();
+    BotSequenceManager&   GetSequenceManager();
 
     void Init();
     void Cleanup();
@@ -981,6 +1035,7 @@ public:
 private:
     BotControllerManager botControllerManager;
     BotTacticalMemory    m_tacticalMemory;
+    BotSequenceManager   m_sequenceManager;
     int                  m_nextTacticalRevalidateTime;
 };
 

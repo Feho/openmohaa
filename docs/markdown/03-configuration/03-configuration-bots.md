@@ -147,3 +147,34 @@ The chance at which the bot sends an instant message when shooting.
 #### Description
 
 The minimum delay between instant messages.
+
+## Recorded sequences
+
+### `botseq`
+
+#### Description
+
+Records how a player moves (walking, crouching, jumping, leaning, looking around) and makes a bot reproduce it. Shooting and using things are not recorded.
+
+#### Usage
+
+- `botseq record [name] [player]`: Starts recording. The same command stops and saves. Without a name, the take is called `take_001`, `take_002` and so on. An existing take is never overwritten.
+- `botseq cancel [player]`: Stops recording without saving.
+- `botseq list`: Lists the takes of the current map.
+- `botseq play <name|last> [bot] [live]`: A bot walks to the start point, then plays the take. Without a bot name or client number, the nearest one is used. The bot ignores enemies, unless `live` is given: it then stops playing when it sees an enemy, gets hurt or is near a grenade.
+- `botseq stop [bot]`: Stops the playback.
+
+To record with a single key:
+
+```
+bind F5 "botseq record"
+```
+
+#### Notes
+
+- Players can only use the command when cheats are enabled on the server (loading the map with `devmap` does it). It is always available from the server console.
+- From the server console, the player to record must be named when there are several of them.
+- A take lasts up to 60 seconds. Recording is cancelled when the player dies, changes team, teleports, or uses a ladder, a vehicle or a turret.
+- Players are obstacles for the bot: step away from the recorded path before watching the playback.
+- When the playback ends, the distance between the bot and the recorded path is printed.
+- Takes are text files in `main/bots/sequences/<map>/<name>.seq`, in the home directory of the server.
