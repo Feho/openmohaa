@@ -100,6 +100,14 @@ static constexpr float BOT_INVESTIGATE_GROUND_DIST  = 256.0f;
 // Height of the chest aim point as a fraction of the eye height, and vertical aim spread around it
 static constexpr float BOT_AIM_CHEST_FRACTION  = 0.7f;
 static constexpr float BOT_AIM_VERTICAL_SPREAD = 0.2f;
+// Idle pauses: at a turn of the path sharper than 60 degrees or on arrival, then not for 6 to 12 s
+static constexpr float BOT_IDLE_CORNER_COS           = 0.5f;
+static constexpr int   BOT_IDLE_CORNER_PAUSE_ONE_IN  = 3;
+static constexpr int   BOT_IDLE_ARRIVAL_PAUSE_ONE_IN = 2;
+static constexpr int   BOT_IDLE_PAUSE_GAP_MS         = 6000;
+
+// How long a bot keeps fighting toward the last known position of an enemy it lost sight of
+static constexpr int BOT_LOST_SIGHT_KEEP_MS = 2000;
 // Spotting speed for an enemy that only shows its head, relative to a full body
 static constexpr float BOT_HEAD_ONLY_SPOT_SCALE = 0.4f;
 
@@ -1494,7 +1502,9 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
 
             intent.aimType   = BotAimDirective::AimAtPoint;
             intent.aimTarget = vTarget + m_combat.aimOffset * m_profile.aimSpreadMult;
-        } else if (m_combat.losRecoverPos != vec_zero && m_enemy.lastPos != vec_zero) {
+        } else if ((m_combat.losRecoverPos != vec_zero || level.inttime < m_combat.lastSeenTime + BOT_LOST_SIGHT_KEEP_MS
+                   )
+                   && m_enemy.lastPos != vec_zero) {
             intent.aimType   = BotAimDirective::AimAtPoint;
             intent.aimTarget = m_enemy.lastPos;
         } else {
@@ -1633,7 +1643,11 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
             intent.moveTarget  = moveTarget;
 
-            if (!bCanSee && movement.MoveDone()) {
+            // Fixed in OPM
+            //  MoveDone() is also true on the first frame without sight, before the move above starts, so a
+            //  bot dropped its enemy whenever it lost sight for a moment and reacted to it again afresh.
+            //  Keep the fight going toward the last known position for a while first.
+            if (!bCanSee && movement.MoveDone() && level.inttime >= m_combat.lastSeenTime + BOT_LOST_SIGHT_KEEP_MS) {
                 ClearEnemy();
                 return intent;
             }
@@ -2440,7 +2454,12 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
                 m_idle.lookTime = level.inttime + 800 + (int)BotRandom(1200.0f);
 
                 Vector beliefPos = beliefMap.GetHighestBeliefPos(controlledEnt->origin);
-                if (beliefPos != vec_zero) {
+                if (m_idle.pauseLookDir != vec_zero) {
+                    // At a corner, look where the path goes first
+                    intent.aimType      = BotAimDirective::AimAtPoint;
+                    intent.aimTarget    = controlledEnt->EyePosition() + m_idle.pauseLookDir * 512.0f;
+                    m_idle.pauseLookDir = vec_zero;
+                } else if (beliefPos != vec_zero) {
                     intent.aimType   = BotAimDirective::AimAtPoint;
                     intent.aimTarget = beliefPos;
                 } else {
@@ -2454,13 +2473,39 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
 
             return intent;
         }
-    } else if (BotRandomOneIn(400)) {
-        m_idle.pausing   = true;
-        m_idle.pauseTime = level.inttime + 1500 + (int)BotRandom(2500.0f);
-        m_idle.lookTime  = level.inttime + 500;
-        intent.moveClearReason = BotMoveClearReason::IdlePause;
-        intent.run       = false;
-        return intent;
+    } else {
+        // Changed in OPM
+        //  Pause on arrival or at a sharp corner of the path, rather than at a random moment
+        Vector pathDir;
+        bool   corner = false;
+
+        if (movement.IsMoving()) {
+            pathDir   = movement.GetCurrentPathDirection();
+            pathDir.z = 0;
+            if (pathDir.normalize() > 0) {
+                corner =
+                    m_idle.lastPathDir != vec_zero && DotProduct(pathDir, m_idle.lastPathDir) < BOT_IDLE_CORNER_COS;
+            }
+        }
+        m_idle.lastPathDir = pathDir;
+
+        const bool arrived = !movement.IsMoving() && movement.CompletedMove();
+
+        if (level.inttime >= m_idle.nextPauseTime
+            && ((arrived && BotRandomOneIn(BOT_IDLE_ARRIVAL_PAUSE_ONE_IN))
+                || (corner && BotRandomOneIn(BOT_IDLE_CORNER_PAUSE_ONE_IN)))) {
+            const int duration = corner ? 800 + (int)BotRandom(1200.0f) : 1500 + (int)BotRandom(2500.0f);
+
+            m_idle.pausing         = true;
+            m_idle.pauseTime       = level.inttime + duration;
+            m_idle.lookTime        = level.inttime + (corner ? 0 : 500);
+            m_idle.pauseLookDir    = corner ? pathDir : vec_zero;
+            m_idle.nextPauseTime   = m_idle.pauseTime + BOT_IDLE_PAUSE_GAP_MS + (int)BotRandom(BOT_IDLE_PAUSE_GAP_MS);
+            m_idle.lastPathDir     = vec_zero;
+            intent.moveClearReason = BotMoveClearReason::IdlePause;
+            intent.run             = false;
+            return intent;
+        }
     }
 
     if (m_idle.walking && level.inttime >= m_idle.walkTime) {

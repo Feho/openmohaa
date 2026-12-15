@@ -464,6 +464,11 @@ struct BotIdleBehavior {
     Vector scanTarget   = vec_zero; // World-space point the bot is currently staring at (vec_zero = not staring)
     int    scanUntil    = 0;        // Timestamp when the current stare ends
     int    scanNextTime = 0;        // Timestamp when the bot may pick the next point of interest
+    // Added in OPM
+    //  Pauses where a player would make one: on arrival and at sharp corners
+    Vector lastPathDir   = vec_zero; // Flat direction of the path in the previous frame
+    Vector pauseLookDir  = vec_zero; // First direction to look at during the pause, if any
+    int    nextPauseTime = 0;        // No pause before then
 
     void reset()
     {
