@@ -100,6 +100,8 @@ static constexpr float BOT_INVESTIGATE_GROUND_DIST  = 256.0f;
 // Height of the chest aim point as a fraction of the eye height, and vertical aim spread around it
 static constexpr float BOT_AIM_CHEST_FRACTION  = 0.7f;
 static constexpr float BOT_AIM_VERTICAL_SPREAD = 0.2f;
+// Spotting speed for an enemy that only shows its head, relative to a full body
+static constexpr float BOT_HEAD_ONLY_SPOT_SCALE = 0.4f;
 
 // Interval between two presses of the crouch key to stand up, as there may be no room for it at once
 static constexpr int BOT_STAND_RETRY_MS = 250;
@@ -772,6 +774,58 @@ void BotController::StartCombatReactionDelay(void)
     }
 }
 
+// Added in OPM
+//  Sight from the eyes of the bot to the chest, the middle and the head of the enemy. Checking from body
+//  center to body center, a bot could neither see an enemy over a low wall nor look over one itself.
+BotEnemyVisibility BotController::GetEnemyVisibility(Sentient *sent, float fov, float maxDistance) const
+{
+    const Vector eyePos = controlledEnt->EyePosition();
+    vec2_t       delta;
+
+    VectorSub2D(sent->centroid, eyePos, delta);
+
+    if (maxDistance > 0 && Square(maxDistance) < VectorLength2DSquared(delta)) {
+        return BotEnemyVisibility::None;
+    }
+
+    if (!controlledEnt->AreasConnected(sent)) {
+        return BotEnemyVisibility::None;
+    }
+
+    if (fov > 0 && fov < 360 && !controlledEnt->FovCheck(delta, cos(DEG2RAD(fov / 2.f)))) {
+        return BotEnemyVisibility::None;
+    }
+
+    const Vector headPos   = sent->EyePosition();
+    const float  eyeHeight = Q_max(headPos.z - sent->origin.z, 16.0f);
+    const Vector chestPos  = sent->origin + Vector(0, 0, eyeHeight * BOT_AIM_CHEST_FRACTION);
+
+    const auto canSee = [&](const Vector& point)
+    {
+        return G_SightTrace(
+            eyePos,
+            vec_zero,
+            vec_zero,
+            point,
+            controlledEnt,
+            sent,
+            MASK_CANSEE,
+            qfalse,
+            "BotController::GetEnemyVisibility"
+        );
+    };
+
+    if (canSee(chestPos) || canSee(sent->centroid)) {
+        return BotEnemyVisibility::Body;
+    }
+
+    if (canSee(headPos)) {
+        return BotEnemyVisibility::HeadOnly;
+    }
+
+    return BotEnemyVisibility::None;
+}
+
 BotMoveClearReason BotController::RefreshAttackState(void)
 {
     Container<Sentient *> sents       = SentientList;
@@ -789,7 +843,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
     maxDistance = GetVisionDistance();
 
     if (m_enemy.enemy && m_combat.attackTime > level.inttime && IsValidEnemy(m_enemy.enemy)
-        && controlledEnt->CanSee(m_enemy.enemy, m_profile.spotPeripheralFov, maxDistance, false)) {
+        && GetEnemyVisibility(m_enemy.enemy, m_profile.spotPeripheralFov, maxDistance) != BotEnemyVisibility::None) {
         bestEnemy = m_enemy.enemy;
     }
 
@@ -811,8 +865,19 @@ BotMoveClearReason BotController::RefreshAttackState(void)
         bool  forceLook = false;
         float spotRate  = GetPassiveSpotRate(sent, distSq, &traceFov, &immediate, &forceLook);
 
-        if (spotRate <= 0.0f || !controlledEnt->CanSee(sent, traceFov, maxDistance, false)) {
+        if (spotRate <= 0.0f) {
             continue;
+        }
+
+        const BotEnemyVisibility visibility = GetEnemyVisibility(sent, traceFov, maxDistance);
+        if (visibility == BotEnemyVisibility::None) {
+            continue;
+        }
+
+        if (visibility == BotEnemyVisibility::HeadOnly) {
+            // A head over a wall is a small target: it takes longer to notice
+            immediate = false;
+            spotRate *= BOT_HEAD_ONLY_SPOT_SCALE;
         }
 
         if (immediate) {
@@ -1225,7 +1290,10 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         m_enemy.oldPos   = m_enemy.lastPos;
 
         float visionDist = GetVisionDistance();
-        bCanSee = controlledEnt->CanSee(m_enemy.enemy, m_profile.spotPeripheralFov, visionDist, false);
+        const BotEnemyVisibility visibility =
+            GetEnemyVisibility(m_enemy.enemy, m_profile.spotPeripheralFov, visionDist);
+        bCanSee          = visibility != BotEnemyVisibility::None;
+        m_enemy.headOnly = visibility == BotEnemyVisibility::HeadOnly;
 
         if (bCanSee) {
             if (!pWeap) {
@@ -1403,6 +1471,12 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 m_combat.aimOffsetTarget[2] = G_CRandom(eyeHeight * BOT_AIM_VERTICAL_SPREAD) * distScale;
                 m_combat.aimRaiseTarget =
                     BotRandomPercent(m_profile.headshotChance) ? eyeHeight * (1.0f - BOT_AIM_CHEST_FRACTION) : 0.0f;
+            }
+
+            if (m_enemy.headOnly) {
+                // Only the head shows over the cover: aim at it, without spreading down into the cover
+                m_combat.aimRaiseTarget     = eyeHeight * (1.0f - BOT_AIM_CHEST_FRACTION);
+                m_combat.aimOffsetTarget[2] = Q_min(m_combat.aimOffsetTarget[2], 0.0f) * 0.25f;
 
                 m_combat.lastAimTime      = level.inttime;
                 m_combat.aimLerpStartTime = level.inttime;

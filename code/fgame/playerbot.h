@@ -348,11 +348,20 @@ struct BotEnemyState {
     Vector            oldPos   = vec_zero; // Previous known enemy position
     Vector            lastPos  = vec_zero; // Last known enemy position
     Vector            deathPos = vec_zero; // Where enemy died (for avoidance)
+    bool              headOnly = false;    // Only the head of the enemy is visible
 
     void reset()
     {
         *this = BotEnemyState();
     }
+};
+
+// Added in OPM
+//  What a bot sees of an enemy
+enum class BotEnemyVisibility {
+    None,
+    Body,
+    HeadOnly // Behind low cover, only the head shows
 };
 
 enum class BotCuriousPhase {
@@ -875,6 +884,7 @@ private:
     float GetVisionDistance(void) const;
     float GetHorizontalViewOffset(const Vector& pos) const;
     float GetPassiveSpotRate(Sentient *sent, float distSq, float *traceFov, bool *immediate, bool *forceLook) const;
+    BotEnemyVisibility GetEnemyVisibility(Sentient *sent, float fov, float maxDistance) const;
     void  DecayPassiveSpotAwareness(void);
     bool  AdvancePassiveSpotAwareness(Sentient *sent, float rate);
     void  ResetPassiveSpotAwareness(void);
