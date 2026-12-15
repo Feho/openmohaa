@@ -1110,11 +1110,6 @@ static bool ParseSequence(const std::string& text, BotSequence& sequence, str& e
         return false;
     }
 
-    if (Q_stricmp(sequence.map, GetSequenceMap())) {
-        error = "recorded on another map";
-        return false;
-    }
-
     return true;
 }
 
@@ -1239,6 +1234,37 @@ int BotSequenceManager::GetRevision() const
     return m_revision;
 }
 
+// Read and check a take file, whatever map it was recorded on
+static bool ReadSequenceFile(const str& path, BotSequence& sequence, str& error)
+{
+    const long length = gi.FS_ReadFile(path, NULL, qtrue);
+
+    if (length <= 0 || length > BOT_SEQ_MAX_FILE) {
+        error = va("%s cannot be read, or is empty or too large", path.c_str());
+        return false;
+    }
+
+    char *buffer = NULL;
+    if (gi.FS_ReadFile(path, (void **)&buffer, qtrue) != length || !buffer) {
+        if (buffer) {
+            gi.FS_FreeFile(buffer);
+        }
+        error = va("%s cannot be read", path.c_str());
+        return false;
+    }
+
+    const std::string text(buffer, length);
+    gi.FS_FreeFile(buffer);
+
+    str parseError;
+    if (!ParseSequence(text, sequence, parseError)) {
+        error = va("%s is not usable: %s", path.c_str(), parseError.c_str());
+        return false;
+    }
+
+    return true;
+}
+
 std::shared_ptr<const BotSequence> BotSequenceManager::LoadSequence(const char *name, str& error) const
 {
     auto sequence = std::make_shared<BotSequence>();
@@ -1253,29 +1279,25 @@ std::shared_ptr<const BotSequence> BotSequenceManager::LoadSequence(const char *
         return nullptr;
     }
 
-    const str  path   = GetSequenceDirectory() + "/" + sequence->name + ".seq";
-    const long length = gi.FS_ReadFile(path, NULL, qtrue);
-
-    if (length <= 0 || length > BOT_SEQ_MAX_FILE) {
-        error = va("%s cannot be read, or is empty or too large", path.c_str());
+    const str path = GetSequenceDirectory() + "/" + sequence->name + ".seq";
+    if (!ReadSequenceFile(path, *sequence, error)) {
         return nullptr;
     }
 
-    char *buffer = NULL;
-    if (gi.FS_ReadFile(path, (void **)&buffer, qtrue) != length || !buffer) {
-        if (buffer) {
-            gi.FS_FreeFile(buffer);
-        }
-        error = va("%s cannot be read", path.c_str());
+    if (Q_stricmp(sequence->map, GetSequenceMap())) {
+        error = va("%s was recorded on another map", path.c_str());
         return nullptr;
     }
 
-    const std::string text(buffer, length);
-    gi.FS_FreeFile(buffer);
+    sequence->Prepare();
+    return sequence;
+}
 
-    str parseError;
-    if (!ParseSequence(text, *sequence, parseError)) {
-        error = va("%s is not usable: %s", path.c_str(), parseError.c_str());
+std::shared_ptr<const BotSequence> BotSequenceManager::LoadSequenceFile(const char *path, str& error) const
+{
+    auto sequence = std::make_shared<BotSequence>();
+
+    if (!ReadSequenceFile(path, *sequence, error)) {
         return nullptr;
     }
 
@@ -1584,6 +1606,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
         CommandStop(caller);
     } else if (!Q_stricmp(command, "patrol")) {
         CommandPatrol(caller);
+    } else if (!Q_stricmp(command, "lookclips")) {
+        CommandLookClips(caller);
     } else {
         caller.Print(
             "usage:\n"
@@ -1592,7 +1616,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
             "  botseq list\n"
             "  botseq play <name|last> [bot] [live]\n"
             "  botseq stop [bot]\n"
-            "  botseq patrol: takes that bots play on their own, and how they fared"
+            "  botseq patrol: takes that bots play on their own, and how they fared\n"
+            "  botseq lookclips [reset]: look-around clips cut from the takes, compared with how bots look around"
         );
     }
 }
@@ -1860,4 +1885,17 @@ void BotSequenceManager::CommandStop(const BotSequenceCaller& caller) const
 void BotSequenceManager::CommandPatrol(const BotSequenceCaller& caller) const
 {
     botManager.GetPatrolTakes().PrintStatus(caller);
+}
+
+void BotSequenceManager::CommandLookClips(const BotSequenceCaller& caller) const
+{
+    BotLookClips& lookClips = botManager.GetLookClips();
+
+    if (gi.Argc() > 2 && !Q_stricmp(gi.Argv(2), "reset")) {
+        lookClips.ResetBotStats();
+        caller.Print("bot look-around measures cleared");
+        return;
+    }
+
+    lookClips.PrintReport(caller);
 }

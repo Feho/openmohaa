@@ -69,6 +69,7 @@ void BotManager::Cleanup()
     botControllerManager.Cleanup();
     m_tacticalMemory.Cleanup();
     m_patrolTakes.Cleanup();
+    m_lookClips.Cleanup();
     m_nextTacticalRevalidateTime = 0;
 }
 
@@ -213,4 +214,9 @@ BotSequenceManager& BotManager::GetSequenceManager()
 BotPatrolTakes& BotManager::GetPatrolTakes()
 {
     return m_patrolTakes;
+}
+
+BotLookClips& BotManager::GetLookClips()
+{
+    return m_lookClips;
 }

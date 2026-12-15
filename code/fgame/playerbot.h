@@ -30,6 +30,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_profile.h"
 #include "playerbot_sequence.h"
 #include "playerbot_patrol_takes.h"
+#include "playerbot_look_clips.h"
 #include "playerbot_tactical_memory.h"
 
 typedef struct nodeAttract_s {
@@ -476,6 +477,15 @@ struct BotIdleBehavior {
     }
 };
 
+// Added in OPM
+//  The view of a bot during a look-around, measured once it ends to compare it with humans
+struct BotLookTrace {
+    std::optional<BotLookKind> kind;
+    std::vector<BotLookPoint>  points;
+
+    void reset() { *this = BotLookTrace(); }
+};
+
 enum class BotEngagementMode {
     None,
     Attack,
@@ -844,6 +854,7 @@ private:
     BotGrenadeState   m_grenade;
     BotOverwatchState m_overwatch;
     BotIdleBehavior   m_idle;
+    BotLookTrace      m_lookTrace;
     BotReactionState  m_reaction;
 
     BotSequencePlayback m_sequence;
@@ -935,6 +946,7 @@ private:
     void        SetInvestigationAim(BotCombatIntent& intent, bool lookAtSound);
     void        AdvanceInvestigation(BotCombatIntent& intent);
     bool        AdvanceLookAround(BotCombatIntent& intent);
+    void                          TraceLookAround();
     void        GlanceToward(const Vector& lookPos);
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);
@@ -1069,6 +1081,7 @@ public:
     BotTacticalMemory&    GetTacticalMemory();
     BotSequenceManager&   GetSequenceManager();
     BotPatrolTakes&       GetPatrolTakes();
+    BotLookClips&         GetLookClips();
 
     void Init();
     void Cleanup();
@@ -1080,6 +1093,7 @@ private:
     BotTacticalMemory    m_tacticalMemory;
     BotSequenceManager   m_sequenceManager;
     BotPatrolTakes       m_patrolTakes;
+    BotLookClips         m_lookClips;
     int                  m_nextTacticalRevalidateTime;
 };
 

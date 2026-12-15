@@ -1994,6 +1994,43 @@ bool BotController::AdvanceLookAround(BotCombatIntent& intent)
     return true;
 }
 
+// Added in OPM
+//  Follow the view during each look-around, and hand it over to be measured when it ends
+void BotController::TraceLookAround()
+{
+    std::optional<BotLookKind> kind;
+
+    if (controlledEnt && !controlledEnt->IsDead() && !controlledEnt->IsSpectator() && !m_enemy.enemy
+        && !m_sequence.IsActive()) {
+        if (IsInvestigating() && m_curious.phase == BotCuriousPhase::LookAround) {
+            kind = BotLookKind::Investigation;
+        } else if (m_idle.pausing && !IsInvestigating()) {
+            kind = BotLookKind::IdlePause;
+        }
+    }
+
+    if (m_lookTrace.kind && kind != m_lookTrace.kind) {
+        botManager.GetLookClips().AddBotLookAround(*m_lookTrace.kind, m_lookTrace.points);
+        m_lookTrace.reset();
+    }
+
+    if (!kind) {
+        return;
+    }
+
+    const float *angles = controlledEnt->client->ps.viewangles;
+    BotLookPoint point;
+
+    point.time  = level.inttime;
+    point.pitch = AngleNormalize180(angles[PITCH]);
+    point.yaw   = m_lookTrace.points.empty()
+                    ? angles[YAW]
+                    : m_lookTrace.points.back().yaw + AngleSubtract(angles[YAW], m_lookTrace.points.back().yaw);
+
+    m_lookTrace.kind = kind;
+    m_lookTrace.points.push_back(point);
+}
+
 // Short look toward a sound without changing movement. ResolveIntents decides whether it is applied.
 void BotController::GlanceToward(const Vector& lookPos)
 {
@@ -3026,6 +3063,7 @@ void BotController::UpdateBotStates(void)
     }
 
     CheckValidWeapon();
+    TraceLookAround();
 
     if (g_bot_debug_state->integer >= 2) {
         DebugResolvedCommand(command);

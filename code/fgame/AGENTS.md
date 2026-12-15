@@ -15,6 +15,7 @@ The active bot system lives primarily in:
 - `playerbot_tactical_memory.h` / `playerbot_tactical_memory.cpp`: `BotTacticalMemory` — overwatch spot storage and scoring, shared across both teams per map.
 - `playerbot_sequence.h` / `playerbot_sequence.cpp`: recorded sequences — `BotSequenceManager` (recorder, `.seq` files, `botseq` command) and `BotSequencePlayback` (track following, executed through `BotTacticalMode::Sequence`).
 - `playerbot_patrol_takes.h` / `playerbot_patrol_takes.cpp`: `BotPatrolTakes` — the takes of the current map that idle bots play on their own (`g_bot_patrol_take_chance`, `g_bot_patrol_take_distance`), with occupancy, rest time and failure drops.
+- `playerbot_look_clips.h` / `playerbot_look_clips.cpp`: `BotLookClips` — look-around clips cut from the takes of every map (bot stands still, turns through 45° or more), and the turn/hold measures that compare bot look-arounds with them (`botseq lookclips`).
 - `playerbot_master.cpp`: controller manager ownership and ticking.
 - `g_bot.cpp` / `g_bot.h`: bot creation, restoration, removal, and game-facing glue.
 

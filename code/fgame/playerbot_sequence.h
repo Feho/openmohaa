@@ -209,6 +209,8 @@ public:
     void ProcessCommand(gentity_t *ent);
 
     std::shared_ptr<const BotSequence> LoadSequence(const char *name, str& error) const;
+    // Any take file, recorded on any map
+    std::shared_ptr<const BotSequence> LoadSequenceFile(const char *path, str& error) const;
     std::vector<str>                   ListSequences() const;
     // Changes each time a take is saved
     int GetRevision() const;
@@ -232,6 +234,7 @@ private:
     void CommandPlay(const BotSequenceCaller& caller);
     void CommandStop(const BotSequenceCaller& caller) const;
     void CommandPatrol(const BotSequenceCaller& caller) const;
+    void CommandLookClips(const BotSequenceCaller& caller) const;
 
     Player *FindRecordTarget(const BotSequenceCaller& caller, int argnum, bool allowRunning) const;
     int     FindRecording(const Player *player) const;
