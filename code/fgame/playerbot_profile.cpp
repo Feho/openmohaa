@@ -27,6 +27,7 @@ void BotProfileManager::InitDefault()
     m_default.aimSettleSpeed           = g_bot_aim_settle_speed->value;
     m_default.aimLerpSpeed             = g_bot_aim_lerp_speed->value;
     m_default.aimSpreadMult            = g_bot_attack_spreadmult->value;
+    m_default.headshotChance           = 15.0f;
     m_default.reactionMinDelay         = g_bot_attack_react_min_delay->value;
     m_default.reactionRandomDelay      = g_bot_attack_react_random_delay->value;
     m_default.burstMinTime             = g_bot_attack_burst_min_time->value;
@@ -122,6 +123,8 @@ void BotProfileManager::ParseProfileFile(const char *filename, const char *based
             profile.aimLerpSpeed = fval;
         } else if (!Q_stricmp(key, "aimSpreadMult")) {
             profile.aimSpreadMult = fval;
+        } else if (!Q_stricmp(key, "headshotChance")) {
+            profile.headshotChance = Q_clamp_float(fval, 0.0f, 100.0f);
         } else if (!Q_stricmp(key, "reactionMinDelay")) {
             profile.reactionMinDelay = fval;
         } else if (!Q_stricmp(key, "reactionRandomDelay")) {

@@ -715,8 +715,8 @@ void CVAR_Init(void)
     g_bot_attack_react_random_delay             = gi.Cvar_Get("g_bot_attack_react_random_delay", "1.2", 0);
     g_bot_attack_spreadmult                     = gi.Cvar_Get("g_bot_attack_spreadmult", "1.0", 0);
     g_bot_turn_speed                            = gi.Cvar_Get("g_bot_turn_speed", "15", 0);
-    g_bot_instamsg_chance                       = gi.Cvar_Get("g_bot_instamsg_chance", "5", 0);
-    g_bot_instamsg_delay                        = gi.Cvar_Get("g_bot_instamsg_delay", "5.0", 0);
+    g_bot_instamsg_chance                       = gi.Cvar_Get("g_bot_instamsg_chance", "15", 0);
+    g_bot_instamsg_delay                        = gi.Cvar_Get("g_bot_instamsg_delay", "30.0", 0);
 
     g_rankedserver               = gi.Cvar_Get("g_rankedserver", "0", 0);
     g_spectatefollow_firstperson = gi.Cvar_Get("g_spectatefollow_firstperson", "0", 0);

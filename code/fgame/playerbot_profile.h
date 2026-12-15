@@ -29,6 +29,9 @@ struct BotProfile {
     float aimSettleSpeed; // dampening rate after overshoot (replaces g_bot_aim_settle_speed)
     float aimLerpSpeed;  // interpolation speed (replaces g_bot_aim_lerp_speed)
     float aimSpreadMult; // accuracy multiplier on aim offset (replaces g_bot_attack_spreadmult)
+    // Added in OPM
+    //  0..100 chance to aim at the head rather than the chest, rolled each time the aim point changes
+    float headshotChance = 15.0f;
 
     // Combat reaction
     float reactionMinDelay;    // seconds (replaces g_bot_attack_react_min_delay)

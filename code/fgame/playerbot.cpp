@@ -97,6 +97,10 @@ static constexpr float BOT_INVESTIGATE_ARRIVE_NEAR_DIST = 640.0f;
 static constexpr float BOT_INVESTIGATE_MIN_AIM_DIST = 128.0f;
 static constexpr float BOT_INVESTIGATE_GROUND_DIST  = 256.0f;
 
+// Height of the chest aim point as a fraction of the eye height, and vertical aim spread around it
+static constexpr float BOT_AIM_CHEST_FRACTION  = 0.7f;
+static constexpr float BOT_AIM_VERTICAL_SPREAD = 0.2f;
+
 // Interval between two presses of the crouch key to stand up, as there may be no room for it at once
 static constexpr int BOT_STAND_RETRY_MS = 250;
 
@@ -1375,12 +1379,18 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 m_enemy.eyesTag = gi.Tag_NumForName(m_enemy.enemy->edict->tiki, "eyes bone");
             }
 
+            // Changed in OPM
+            //  Aim at the chest like most players do, and only sometimes at the head. Aiming at the eyes
+            //  with a spread that only went down made most kills headshots, and nearly all at close range.
+            float eyeHeight = m_enemy.enemy->viewheight;
             if (m_enemy.eyesTag != -1) {
                 m_enemy.enemy->GetTag(m_enemy.eyesTag, &eyes_or);
-                vTarget = eyes_or.origin;
-            } else {
-                vTarget = m_enemy.enemy->origin;
+                eyeHeight = eyes_or.origin[2] - m_enemy.enemy->origin[2];
             }
+            eyeHeight = Q_max(eyeHeight, 16.0f);
+
+            vTarget = m_enemy.enemy->origin;
+            vTarget[2] += eyeHeight * BOT_AIM_CHEST_FRACTION;
 
             if (level.inttime >= m_combat.lastAimTime + 300 + (int)BotRandom(300.0f)) {
                 float halfW     = (m_enemy.enemy->maxs.x - m_enemy.enemy->mins.x) * 0.5f;
@@ -1388,15 +1398,11 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 float fDist     = sqrtf(fDistanceSquared);
                 float distScale = Q_clamp_float((fDist - 256) / 768, 0.15, 1.0);
 
-                if (m_enemy.eyesTag != -1) {
-                    m_combat.aimOffsetTarget[0] = G_CRandom(halfW) * distScale;
-                    m_combat.aimOffsetTarget[1] = G_CRandom(halfD) * distScale;
-                    m_combat.aimOffsetTarget[2] = -BotRandom(m_enemy.enemy->maxs.z * 0.5f) * distScale;
-                } else {
-                    m_combat.aimOffsetTarget[0] = G_CRandom(halfW) * distScale;
-                    m_combat.aimOffsetTarget[1] = G_CRandom(halfD) * distScale;
-                    m_combat.aimOffsetTarget[2] = 16 + BotRandom(m_enemy.enemy->viewheight - 16) * distScale;
-                }
+                m_combat.aimOffsetTarget[0] = G_CRandom(halfW) * distScale;
+                m_combat.aimOffsetTarget[1] = G_CRandom(halfD) * distScale;
+                m_combat.aimOffsetTarget[2] = G_CRandom(eyeHeight * BOT_AIM_VERTICAL_SPREAD) * distScale;
+                m_combat.aimRaiseTarget =
+                    BotRandomPercent(m_profile.headshotChance) ? eyeHeight * (1.0f - BOT_AIM_CHEST_FRACTION) : 0.0f;
 
                 m_combat.lastAimTime      = level.inttime;
                 m_combat.aimLerpStartTime = level.inttime;
@@ -1408,6 +1414,9 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             m_combat.aimOffset[0] += (m_combat.aimOffsetTarget[0] - m_combat.aimOffset[0]) * lerpFrac;
             m_combat.aimOffset[1] += (m_combat.aimOffsetTarget[1] - m_combat.aimOffset[1]) * lerpFrac;
             m_combat.aimOffset[2] += (m_combat.aimOffsetTarget[2] - m_combat.aimOffset[2]) * lerpFrac;
+            m_combat.aimRaise += (m_combat.aimRaiseTarget - m_combat.aimRaise) * lerpFrac;
+
+            vTarget[2] += m_combat.aimRaise;
 
             intent.aimType   = BotAimDirective::AimAtPoint;
             intent.aimTarget = vTarget + m_combat.aimOffset * m_profile.aimSpreadMult;
@@ -3907,7 +3916,9 @@ void BotController::GotKill(const Event& ev)
 
         controlledEnt->ProcessEvent(event);
 
-        m_iNextTauntTime = level.inttime + g_bot_instamsg_delay->integer;
+        // Fixed in OPM
+        //  The delay is in seconds
+        m_iNextTauntTime = level.inttime + (int)(g_bot_instamsg_delay->value * 1000.0f);
     }
 }
 

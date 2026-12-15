@@ -319,6 +319,8 @@ struct BotCombatState {
     int    lastWeaponSwitchTime = 0;        // When last weapon switch was attempted
     Vector aimOffset            = vec_zero; // Current aim offset from target center
     Vector aimOffsetTarget      = vec_zero; // Target aim offset (lerped toward)
+    float  aimRaise             = 0.0f;     // Current height of the aim point above the chest
+    float  aimRaiseTarget       = 0.0f;     // Chest or head (lerped toward)
     int    lastAimTime          = 0;        // Last time aim offset was updated
     int    aimLerpStartTime     = 0;        // When aim lerp started
     int    strafeTime           = 0;        // When to change strafe direction
