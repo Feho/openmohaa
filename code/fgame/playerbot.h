@@ -603,13 +603,22 @@ struct BotReactionState {
  * @brief What is left to undo after a sequence, whichever way it ended.
  */
 struct BotSequenceRecovery {
-    bool clearMove    = false; // Drop the path to the start point
-    int  standUpUntil = 0;     // Try to stand up until then
-    int  nextPress    = 0;     // Next press of the crouch key
+    bool clearMove = false; // Drop the path to the start point
 
     void reset()
     {
         *this = BotSequenceRecovery();
+    }
+};
+
+// Added in OPM
+//  Standing up again once nothing holds the crouch key
+struct BotStanceState {
+    int nextStandPress = 0; // Next press of the crouch key to stand up
+
+    void reset()
+    {
+        *this = BotStanceState();
     }
 };
 
@@ -824,6 +833,7 @@ private:
     BotSequencePlayback m_sequence;
     BotSequenceRecovery m_sequenceRecovery;
     BotPatrolTakeState  m_patrolTake;
+    BotStanceState      m_stance;
 
     // Input
     usercmd_t  m_botCmd;
@@ -914,7 +924,7 @@ private:
     BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
     void        EndSequence(BotSequenceResult result, const char *reason, bool interrupted);
     bool        TryStartPatrolTake(const Vector& beliefPos);
-    void        RecoverFromSequence(const BotResolvedCommand& command);
+    void        RestoreStance(void);
     float       BotRandom(void);
     float       BotRandom(float n);
     float       BotCRandom(void);

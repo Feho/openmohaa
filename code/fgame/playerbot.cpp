@@ -97,9 +97,8 @@ static constexpr float BOT_INVESTIGATE_ARRIVE_NEAR_DIST = 640.0f;
 static constexpr float BOT_INVESTIGATE_MIN_AIM_DIST = 128.0f;
 static constexpr float BOT_INVESTIGATE_GROUND_DIST  = 256.0f;
 
-// Time to stand up again after a recorded sequence, as there may be no room for it at once
-static constexpr int BOT_SEQUENCE_STAND_UP_MS    = 10000;
-static constexpr int BOT_SEQUENCE_STAND_RETRY_MS = 250;
+// Interval between two presses of the crouch key to stand up, as there may be no room for it at once
+static constexpr int BOT_STAND_RETRY_MS = 250;
 
 static void BotSetMoveClearReason(BotMoveClearReason& current, BotMoveClearReason requested)
 {
@@ -2057,26 +2056,22 @@ void BotController::EndSequence(BotSequenceResult result, const char *reason, bo
     m_botCmd.buttons |= BUTTON_RUN;
 
     m_sequenceRecovery.reset();
-    m_sequenceRecovery.clearMove    = true;
-    m_sequenceRecovery.standUpUntil = level.inttime + BOT_SEQUENCE_STAND_UP_MS;
+    m_sequenceRecovery.clearMove = true;
 }
 
-// The crouch key toggles the stance, so a bot that was crouching in a sequence stays so until it is pressed again
-void BotController::RecoverFromSequence(const BotResolvedCommand& command)
+// Fixed in OPM
+//  The crouch key toggles the stance: a bot that held it to crouch, in a fight, a sequence or under an obstacle,
+//  stayed crouched once it let go. Press it again when nothing asks for crouching anymore.
+void BotController::RestoreStance(void)
 {
-    if (!m_sequenceRecovery.standUpUntil) {
+    if (controlledEnt->maxs.z > CROUCH_RUN_MAXS_Z || m_botCmd.upmove != 0 || !controlledEnt->groundentity
+        || m_scriptControl.posture != BotScriptPosture::None) {
         return;
     }
 
-    if (controlledEnt->maxs.z > CROUCH_RUN_MAXS_Z || command.upmove < 0
-        || m_scriptControl.posture != BotScriptPosture::None || level.inttime >= m_sequenceRecovery.standUpUntil) {
-        m_sequenceRecovery.standUpUntil = 0;
-        return;
-    }
-
-    if (controlledEnt->groundentity && level.inttime >= m_sequenceRecovery.nextPress) {
-        m_sequenceRecovery.nextPress = level.inttime + BOT_SEQUENCE_STAND_RETRY_MS;
-        m_botCmd.upmove              = -127;
+    if (level.inttime >= m_stance.nextStandPress) {
+        m_stance.nextStandPress = level.inttime + BOT_STAND_RETRY_MS;
+        m_botCmd.upmove         = -127;
     }
 }
 
@@ -2896,7 +2891,7 @@ void BotController::UpdateBotStates(void)
     } else {
         movement.MoveThink(m_botCmd);
         rotation.TurnThink(m_botCmd, m_botEyes);
-        RecoverFromSequence(command);
+        RestoreStance();
         if (!ScriptControlsUse()) {
             CheckUse();
         }
@@ -2913,12 +2908,14 @@ void BotController::UpdateBotStates(void)
 
         const Vector& pos = controlledEnt->origin;
         gi.Printf(
-            "BOT %s: pos=(%.0f, %.0f, %.0f) moving=%d\n",
+            "BOT %s: pos=(%.0f, %.0f, %.0f) moving=%d crouched=%d engagement=%s\n",
             controlledEnt->client->pers.netname,
             pos.x,
             pos.y,
             pos.z,
-            movement.IsMoving() ? 1 : 0
+            movement.IsMoving() ? 1 : 0,
+            controlledEnt->maxs.z <= CROUCH_RUN_MAXS_Z ? 1 : 0,
+            GetEngagementModeName(m_engagementMode)
         );
     }
 
