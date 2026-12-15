@@ -38,6 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "gamecvars.h"
 #include "windows.h"
 #include <float.h>
+#include <algorithm>
 #include <limits>
 
 // We assume that we have limited access to the server-side
@@ -1985,7 +1986,7 @@ bool BotController::PlaySequence(
 
 void BotController::StopSequence(const char *reason)
 {
-    EndSequence(BotSequenceResult::Aborted, reason);
+    EndSequence(BotSequenceResult::Aborted, reason, true);
 }
 
 void BotController::CheckSequenceInterruption(void)
@@ -2002,10 +2003,23 @@ void BotController::CheckSequenceInterruption(void)
 }
 
 // Report the result and leave nothing of the sequence behind. Every way out comes through here.
-void BotController::EndSequence(BotSequenceResult result, const char *reason)
+// interrupted: something other than the playback itself ended it
+void BotController::EndSequence(BotSequenceResult result, const char *reason, bool interrupted)
 {
     if (!m_sequence.IsActive()) {
         return;
+    }
+
+    if (m_patrolTake.playing) {
+        BotPatrolTakeOutcome outcome = BotPatrolTakeOutcome::Completed;
+        if (interrupted) {
+            outcome = BotPatrolTakeOutcome::Interrupted;
+        } else if (result != BotSequenceResult::Completed) {
+            outcome = BotPatrolTakeOutcome::Failed;
+        }
+
+        botManager.GetPatrolTakes().Release(controlledEnt ? controlledEnt->entnum : -1, outcome);
+        m_patrolTake.playing = false;
     }
 
     const BotSequenceFidelity& fidelity = m_sequence.GetFidelity();
@@ -2066,6 +2080,73 @@ void BotController::RecoverFromSequence(const BotResolvedCommand& command)
     }
 }
 
+/**
+ * @brief Pick a recorded take whose start is in reach and start playing it, as the next patrol destination.
+ *
+ * @param beliefPos Where the bot would go otherwise, if anywhere. The take must then end closer to it.
+ */
+bool BotController::TryStartPatrolTake(const Vector& beliefPos)
+{
+    static constexpr int   BOT_PATROL_TAKE_CHOICE_MS     = 5000;
+    static constexpr int   BOT_PATROL_TAKE_PATH_TESTS    = 3;
+    static constexpr float BOT_PATROL_TAKE_TOWARD_BELIEF = 256.0f;
+
+    if (g_bot_patrol_take_chance->value <= 0 || level.inttime < m_patrolTake.nextChoiceTime || IsScriptControlled()) {
+        return false;
+    }
+
+    m_patrolTake.nextChoiceTime = level.inttime + BOT_PATROL_TAKE_CHOICE_MS;
+    if (BotRandom() >= g_bot_patrol_take_chance->value) {
+        return false;
+    }
+
+    BotPatrolTakes&  takes = botManager.GetPatrolTakes();
+    std::vector<int> candidates;
+
+    takes.FindCandidates(controlledEnt->origin, g_bot_patrol_take_distance->value, candidates);
+
+    if (beliefPos != vec_zero) {
+        // Heading toward a fight or a suspicion: only takes that lead there
+        const float currentDist = (beliefPos - controlledEnt->origin).length();
+
+        candidates.erase(
+            std::remove_if(
+                candidates.begin(),
+                candidates.end(),
+                [&](int index)
+                {
+                    const Vector end = takes.GetTake(index)->samples.back().origin;
+                    return (beliefPos - end).length() > currentDist - BOT_PATROL_TAKE_TOWARD_BELIEF;
+                }
+            ),
+            candidates.end()
+        );
+    }
+
+    for (int test = 0; test < BOT_PATROL_TAKE_PATH_TESTS && !candidates.empty(); test++) {
+        const size_t pick  = BotRandomInt((int)candidates.size());
+        const int    index = candidates[pick];
+
+        candidates.erase(candidates.begin() + pick);
+
+        std::shared_ptr<const BotSequence> take = takes.GetTake(index);
+        if (!movement.CanMoveTo(take->samples.front().origin)) {
+            continue;
+        }
+
+        str error;
+        if (!PlaySequence(std::move(take), true, BotSequenceCaller::Quiet(), error)) {
+            return false;
+        }
+
+        takes.Claim(index, controlledEnt->entnum);
+        m_patrolTake.playing = true;
+        return true;
+    }
+
+    return false;
+}
+
 BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
 {
     BotTacticalIntent intent;
@@ -2075,7 +2156,7 @@ BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
     const BotSequenceResult result = m_sequence.Advance(controlledEnt, movement.IsMoving(), intent.sequence, reason);
 
     if (result != BotSequenceResult::Running) {
-        EndSequence(result, reason);
+        EndSequence(result, reason, false);
         m_sequenceRecovery.clearMove = false;
         intent.reset();
         intent.moveClearReason = BotMoveClearReason::Sequence;
@@ -2374,6 +2455,12 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
     }
 
     if (!movement.IsMoving()) {
+        // Added in OPM
+        //  Sometimes replay a recorded take instead, so that the patrol looks human
+        if (m_enemy.deathPos == vec_zero && TryStartPatrolTake(beliefPos)) {
+            return AdvanceSequenceAndBuildIntent();
+        }
+
         if (beliefPos != vec_zero) {
             intent.moveType   = BotMoveRequestType::MoveNear;
             intent.moveTarget = beliefPos;
@@ -3444,6 +3531,13 @@ bool BotController::NoticeEvent(
     //  Nearby weapon fire, explosions and grenades bypass the probability gate.
     const bool isNoticed =
         isRelevant && ((isLoudThreat && distance <= BOT_SOUND_CLOSE_DIST) || fRangeFactor >= BotRandom());
+
+    // Added in OPM
+    //  A live sequence yields to a fight or steps heard close by, as a patrolling player would
+    if (isNoticed && m_sequence.IsLive() && (isLoudThreat || iType == AI_EVENT_FOOTSTEP) && bMayInvestigate
+        && distance <= BOT_SOUND_CLOSE_DIST) {
+        StopSequence("heard something nearby");
+    }
 
     if (isNoticed && bMayInvestigate && CanInvestigate(vPos)) {
         m_reaction.clearLook();

@@ -317,6 +317,8 @@ cvar_t *g_bot_tactical_min_reach;
 cvar_t *g_bot_debug_tactical_spots;
 cvar_t *g_bot_investigate_max;
 cvar_t *g_bot_investigate_radius;
+cvar_t *g_bot_patrol_take_chance;
+cvar_t *g_bot_patrol_take_distance;
 cvar_t *g_bot_profile_override;
 
 cvar_t *g_rankedserver;
@@ -760,6 +762,8 @@ void CVAR_Init(void)
     g_bot_debug_tactical_spots   = gi.Cvar_Get("g_bot_debug_tactical_spots", "0", 0);
     g_bot_investigate_max        = gi.Cvar_Get("g_bot_investigate_max", "2", 0);
     g_bot_investigate_radius     = gi.Cvar_Get("g_bot_investigate_radius", "2048", 0);
+    g_bot_patrol_take_chance     = gi.Cvar_Get("g_bot_patrol_take_chance", "0.33", 0);
+    g_bot_patrol_take_distance   = gi.Cvar_Get("g_bot_patrol_take_distance", "1536", 0);
     g_bot_profile_override       = gi.Cvar_Get("g_bot_profile_override", "", 0);
 
     g_teambalance = gi.Cvar_Get("g_teambalance", "0", 0);

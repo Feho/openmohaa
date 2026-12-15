@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_beliefs.h"
 #include "playerbot_profile.h"
 #include "playerbot_sequence.h"
+#include "playerbot_patrol_takes.h"
 #include "playerbot_tactical_memory.h"
 
 typedef struct nodeAttract_s {
@@ -612,6 +613,18 @@ struct BotSequenceRecovery {
     }
 };
 
+// Added in OPM
+//  Recorded takes that an idle bot plays on its own while patrolling
+struct BotPatrolTakeState {
+    bool playing        = false; // The current sequence is a patrol take, claimed in BotPatrolTakes
+    int  nextChoiceTime = 0;     // Next time a new patrol destination may be a take
+
+    void reset()
+    {
+        *this = BotPatrolTakeState();
+    }
+};
+
 struct BotPerceptionSnapshot {
     bool  attackActive;
     bool  curiousActive;
@@ -810,6 +823,7 @@ private:
 
     BotSequencePlayback m_sequence;
     BotSequenceRecovery m_sequenceRecovery;
+    BotPatrolTakeState  m_patrolTake;
 
     // Input
     usercmd_t  m_botCmd;
@@ -898,7 +912,8 @@ private:
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);
     BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
-    void        EndSequence(BotSequenceResult result, const char *reason);
+    void        EndSequence(BotSequenceResult result, const char *reason, bool interrupted);
+    bool        TryStartPatrolTake(const Vector& beliefPos);
     void        RecoverFromSequence(const BotResolvedCommand& command);
     float       BotRandom(void);
     float       BotRandom(float n);
@@ -1026,6 +1041,7 @@ public:
     BotControllerManager& getControllerManager();
     BotTacticalMemory&    GetTacticalMemory();
     BotSequenceManager&   GetSequenceManager();
+    BotPatrolTakes&       GetPatrolTakes();
 
     void Init();
     void Cleanup();
@@ -1036,6 +1052,7 @@ private:
     BotControllerManager botControllerManager;
     BotTacticalMemory    m_tacticalMemory;
     BotSequenceManager   m_sequenceManager;
+    BotPatrolTakes       m_patrolTakes;
     int                  m_nextTacticalRevalidateTime;
 };
 

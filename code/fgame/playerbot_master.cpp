@@ -59,6 +59,7 @@ void BotManager::Init()
     botProfileManager.LoadProfiles("bots/profiles");
     botControllerManager.Init();
     m_tacticalMemory.Init();
+    m_patrolTakes.Cleanup();
     m_nextTacticalRevalidateTime = level.inttime + 30000;
 }
 
@@ -67,6 +68,7 @@ void BotManager::Cleanup()
     m_sequenceManager.Cleanup();
     botControllerManager.Cleanup();
     m_tacticalMemory.Cleanup();
+    m_patrolTakes.Cleanup();
     m_nextTacticalRevalidateTime = 0;
 }
 
@@ -202,4 +204,9 @@ BotTacticalMemory& BotManager::GetTacticalMemory()
 BotSequenceManager& BotManager::GetSequenceManager()
 {
     return m_sequenceManager;
+}
+
+BotPatrolTakes& BotManager::GetPatrolTakes()
+{
+    return m_patrolTakes;
 }

@@ -63,11 +63,16 @@ public:
     BotSequenceCaller() = default;
     explicit BotSequenceCaller(gentity_t *ent);
 
+    // Added in OPM
+    //  For the takes that bots play on their own: the console only gets the messages with g_bot_debug_state
+    static BotSequenceCaller Quiet();
+
     void    Print(const char *fmt, ...) const Q_PRINTF_FUNC(2, 3);
     Player *GetPlayer() const;
 
 private:
     SafePtr<Player> m_player;
+    bool            m_quiet = false;
 };
 
 enum class BotSequencePhase {
@@ -204,6 +209,9 @@ public:
     void ProcessCommand(gentity_t *ent);
 
     std::shared_ptr<const BotSequence> LoadSequence(const char *name, str& error) const;
+    std::vector<str>                   ListSequences() const;
+    // Changes each time a take is saved
+    int GetRevision() const;
 
 private:
     struct Recording {
@@ -223,6 +231,7 @@ private:
     void CommandList(const BotSequenceCaller& caller) const;
     void CommandPlay(const BotSequenceCaller& caller);
     void CommandStop(const BotSequenceCaller& caller) const;
+    void CommandPatrol(const BotSequenceCaller& caller) const;
 
     Player *FindRecordTarget(const BotSequenceCaller& caller, int argnum, bool allowRunning) const;
     int     FindRecording(const Player *player) const;
@@ -232,7 +241,6 @@ private:
 
     static void TrimIdle(BotSequence& sequence);
 
-    std::vector<str> ListSequences() const;
     bool             FindSequenceFile(const char *name, str& foundName) const;
     str              GetAutoName() const;
     bool             SaveSequence(const BotSequence& sequence, str& path) const;
@@ -241,4 +249,5 @@ private:
     std::vector<Recording> m_recordings;
     str                    m_lastName;
     str                    m_lastMap;
+    int                    m_revision = 0;
 };

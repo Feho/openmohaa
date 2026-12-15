@@ -343,6 +343,13 @@ BotSequenceCaller::BotSequenceCaller(gentity_t *ent)
     : m_player(ent && ent->entity ? static_cast<Player *>(ent->entity) : nullptr)
 {}
 
+BotSequenceCaller BotSequenceCaller::Quiet()
+{
+    BotSequenceCaller caller;
+    caller.m_quiet = true;
+    return caller;
+}
+
 Player *BotSequenceCaller::GetPlayer() const
 {
     return m_player;
@@ -352,6 +359,10 @@ void BotSequenceCaller::Print(const char *fmt, ...) const
 {
     char    text[900];
     va_list args;
+
+    if (m_quiet && !g_bot_debug_state->integer) {
+        return;
+    }
 
     va_start(args, fmt);
     Q_vsnprintf(text, sizeof(text), fmt, args);
@@ -1223,6 +1234,11 @@ bool BotSequenceManager::SaveSequence(const BotSequence& sequence, str& path) co
     return gi.FS_WriteFile(path, text.c_str(), text.size()) == (int)text.size();
 }
 
+int BotSequenceManager::GetRevision() const
+{
+    return m_revision;
+}
+
 std::shared_ptr<const BotSequence> BotSequenceManager::LoadSequence(const char *name, str& error) const
 {
     auto sequence = std::make_shared<BotSequence>();
@@ -1535,6 +1551,7 @@ void BotSequenceManager::FinishRecording(int index, const char *note)
 
     m_lastName = sequence.name;
     m_lastMap  = sequence.map;
+    m_revision++;
     recording.caller.Print(
         "%ssaved '%s': %.1f s, %d samples (%s)",
         note,
@@ -1565,6 +1582,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
         CommandPlay(caller);
     } else if (!Q_stricmp(command, "stop")) {
         CommandStop(caller);
+    } else if (!Q_stricmp(command, "patrol")) {
+        CommandPatrol(caller);
     } else {
         caller.Print(
             "usage:\n"
@@ -1572,7 +1591,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
             "  botseq cancel [player]\n"
             "  botseq list\n"
             "  botseq play <name|last> [bot] [live]\n"
-            "  botseq stop [bot]"
+            "  botseq stop [bot]\n"
+            "  botseq patrol: takes that bots play on their own, and how they fared"
         );
     }
 }
@@ -1835,4 +1855,9 @@ void BotSequenceManager::CommandStop(const BotSequenceCaller& caller) const
     if (!numStopped) {
         caller.Print("no bot is playing a sequence");
     }
+}
+
+void BotSequenceManager::CommandPatrol(const BotSequenceCaller& caller) const
+{
+    botManager.GetPatrolTakes().PrintStatus(caller);
 }
