@@ -97,11 +97,15 @@ void BotManager::BroadcastEvent(Entity *originator, Vector origin, int iType, fl
     int            iAreaNum;
     BotController *controller;
 
+    // Fixed in OPM
+    //  Bad place updates come without an originator and are no sound, nothing a bot can hear
+    if (!originator || iType == AI_EVENT_BADPLACE) {
+        return;
+    }
+
     if (radius <= 0.0f) {
         radius = G_AIEventRadius(iType);
     }
-
-    assert(originator);
 
     // Changed in OPM
     //  Bots have extended hearing range compared to AI actors.
