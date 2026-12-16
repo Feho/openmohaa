@@ -44,6 +44,8 @@ static constexpr float BOT_LOOK_SAME_HOLD = 20.0f;
 // Steps of the fan, and how far a hold may land on either side of a step
 static constexpr float BOT_LOOK_FAN_STEP    = 360.0f / BOT_LOOK_FAN_SIZE;
 static constexpr float BOT_LOOK_HOLD_JITTER = 5.0f;
+// A clip not played for longer than this was interrupted, it does not resume
+static constexpr int BOT_LOOK_MAX_GAP_MS = 250;
 // The played view never looks further up or down than this
 static constexpr float BOT_LOOK_MAX_PITCH = 35.0f;
 
@@ -104,7 +106,15 @@ float BotLookFan::YawOf(int index) const
 //
 
 bool BotLookPlayback::Start(
-    const BotLookClip& clip, int time, float pitch, float yaw, const BotLookFan& fan, bool mirror, float speed
+    const BotLookClip& clip,
+    int                time,
+    float              pitch,
+    float              yaw,
+    const BotLookFan&  fan,
+    bool               mirror,
+    float              speed,
+    int                maxMs,
+    int                leadMs
 )
 {
     Stop();
@@ -113,7 +123,21 @@ bool BotLookPlayback::Start(
         return false;
     }
 
-    m_points = clip.points;
+    // Skip the part of the first hold beyond leadMs
+    const int skip = leadMs > 0 ? Q_max(0, clip.points[clip.motion.turns.front().start].time - leadMs) : 0;
+    for (const BotLookPoint& point : clip.points) {
+        if (point.time >= skip) {
+            m_points.push_back(point);
+            m_points.back().time -= skip;
+        }
+    }
+
+    const BotLookMotion motion = BotLookMotion::Analyze(m_points);
+    if (motion.turns.empty()) {
+        Stop();
+        return false;
+    }
+
     if (mirror) {
         for (BotLookPoint& point : m_points) {
             point.yaw = -point.yaw;
@@ -122,12 +146,14 @@ bool BotLookPlayback::Start(
 
     m_fan        = fan;
     m_startPitch = pitch;
-    m_startTime  = time;
-    m_speed      = speed;
+    m_startTime   = time;
+    m_lastTime    = time;
+    m_speed       = speed;
+    m_maxClipTime = maxMs * speed;
     m_yaws.assign(m_points.size(), 0.0f);
 
     // Until the first turn, the view stays where the bot already looks
-    for (size_t i = 0; i <= clip.motion.turns.front().start; i++) {
+    for (size_t i = 0; i <= motion.turns.front().start; i++) {
         m_yaws[i] = yaw + m_points[i].yaw - m_points[0].yaw;
     }
     m_heldYaws = {yaw};
@@ -183,7 +209,14 @@ void BotLookPlayback::Plan(size_t firstTurn)
     m_numPoints = m_points.size();
 
     for (size_t t = firstTurn; t < motion.turns.size(); t++) {
-        const BotLookTurn& turn  = motion.turns[t];
+        const BotLookTurn& turn = motion.turns[t];
+
+        if (m_points[turn.end].time > m_maxClipTime) {
+            // No time for this turn: the clip ends on the hold before it
+            m_numPoints = turn.start + 1;
+            break;
+        }
+
         const float        from  = m_yaws[turn.start];
         const float        angle = m_points[turn.end].yaw - m_points[turn.start].yaw;
 
@@ -251,6 +284,10 @@ void BotLookPlayback::Plan(size_t firstTurn)
 
         m_turns.push_back(turn);
         m_heldYaws.push_back(m_yaws[turn.end]);
+    }
+
+    while (m_numPoints > 1 && m_points[m_numPoints - 1].time > m_maxClipTime) {
+        m_numPoints--;
     }
 
     m_steerYaw.reset();
@@ -491,8 +528,9 @@ const std::vector<BotLookClip>& BotLookClips::GetClips()
 static void ClipLengthRange(BotLookKind kind, int& minMs, int& maxMs)
 {
     if (kind == BotLookKind::IdlePause) {
+        // Long clips are cut to the pause
         minMs = 1500;
-        maxMs = 4000;
+        maxMs = BOT_LOOK_CLIP_MAX_MS;
     } else {
         minMs = 2000;
         maxMs = 6000;

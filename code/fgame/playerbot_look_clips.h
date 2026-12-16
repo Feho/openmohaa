@@ -77,13 +77,25 @@ struct BotLookFan {
 class BotLookPlayback
 {
 public:
-    // Plans the holds from the view the bot has now. Returns false when the clip cannot be played from here.
-    bool
-    Start(const BotLookClip& clip, int time, float pitch, float yaw, const BotLookFan& fan, bool mirror, float speed);
+    // Plans the holds from the view the bot has now, and ends the clip on a hold within maxMs.
+    // With leadMs, the first turn starts within that time, skipping the rest of the first hold.
+    // Returns false when the clip cannot be played from here.
+    bool Start(
+        const BotLookClip& clip,
+        int                time,
+        float              pitch,
+        float              yaw,
+        const BotLookFan&  fan,
+        bool               mirror,
+        float              speed,
+        int                maxMs,
+        int                leadMs = 0
+    );
     void Stop();
     bool IsActive() const;
 
-    // The view at this time (pitch and yaw, which may be past 360), or nothing once the clip is over
+    // The view at this time (pitch and yaw, which may be past 360), or nothing once the clip is over.
+    // A clip that was not sampled for a while, because something else took the view, is over.
     std::optional<BotLookPoint> Sample(int time);
 
     // The next turn that has not started yet ends as close as it can to this yaw
@@ -106,6 +118,8 @@ private:
     std::vector<float>        m_heldYaws; // Where the view held so far, to look elsewhere next
     float                     m_startPitch = 0.0f;
     int                       m_startTime  = 0;
+    int                       m_lastTime    = 0;    // Last sampled
+    float                     m_maxClipTime = 0.0f; // Milliseconds of the clip that may be played
     float                     m_speed      = 1.0f;
     size_t                    m_index      = 0; // Point at or before the last sampled time
     bool                      m_active     = false;
@@ -113,7 +127,7 @@ private:
 
 enum class BotLookKind {
     Investigation, // Arrived where a sound came from
-    IdlePause,     // Patrol pause on arrival or at a corner
+    IdlePause,     // Patrol pause on arrival (corner stops only glance along the path)
     Count
 };
 

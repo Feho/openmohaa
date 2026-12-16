@@ -462,6 +462,7 @@ struct BotIdleBehavior {
     int  leanTime  = 0;    // When to change lean state
     int  leanDir   = 0;    // Current lean direction: -1 left, 0 none, 1 right
     bool pausing   = false; // Currently in idle pause
+    bool atCorner  = false; // The pause is a short stop at a corner, not a look-around on arrival
     bool walking   = false; // Currently walking instead of running
     // Added in OPM
     //  Patrol look-around: occasionally glance at a point of interest while moving
@@ -473,6 +474,9 @@ struct BotIdleBehavior {
     Vector lastPathDir   = vec_zero; // Flat direction of the path in the previous frame
     Vector pauseLookDir  = vec_zero; // First direction to look at during the pause, if any
     int    nextPauseTime = 0;        // No pause before then
+    // Added in OPM
+    //  Look around like a recorded clip during a pause on arrival
+    BotLookPlayback lookClip;
 
     void reset()
     {
@@ -951,6 +955,7 @@ private:
     void        AdvanceInvestigation(BotCombatIntent& intent);
     bool        AdvanceLookAround(BotCombatIntent& intent);
     void                          BuildLookFan(BotLookFan& fan);
+    bool                          StartIdleLookClip(int maxMs);
     void                          TraceLookAround();
     void        GlanceToward(const Vector& lookPos);
     bool        IsScriptControlled(void) const;

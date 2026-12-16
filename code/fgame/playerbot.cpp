@@ -2011,7 +2011,8 @@ bool BotController::AdvanceLookAround(BotCombatIntent& intent)
                 viewAngles[YAW],
                 fan,
                 BotRandomOneIn(2),
-                1.0f + BotCRandom() * kClipSpeedJitter
+                1.0f + BotCRandom() * kClipSpeedJitter,
+                kMaxDurationMs
             )) {
             m_curious.time = level.inttime + m_curious.lookClip.Duration() + 100;
 
@@ -2084,6 +2085,62 @@ void BotController::BuildLookFan(BotLookFan& fan)
     }
 }
 
+// Look around like a recorded clip for at most maxMs, starting where the bot already looks:
+// along the path it arrived with. Returns false when the bot should use its scripted looks.
+bool BotController::StartIdleLookClip(int maxMs)
+{
+    static constexpr float kClipSpeedJitter = 0.15f;
+    // The pause is short: the first turn comes after this long, as the clip's first hold would be cut anyway
+    static constexpr int kLeadMinMs    = 300;
+    static constexpr int kLeadRandomMs = 700;
+
+    m_idle.lookClip.Stop();
+
+    if (!g_bot_look_clips->integer) {
+        return false;
+    }
+
+    const BotLookClip *clip = botManager.GetLookClips().PickClip(BotLookKind::IdlePause);
+    if (!clip) {
+        return false;
+    }
+
+    const float *viewAngles = controlledEnt->client->ps.viewangles;
+    BotLookFan   fan;
+    BuildLookFan(fan);
+
+    if (!m_idle.lookClip.Start(
+            *clip,
+            level.inttime,
+            AngleNormalize180(viewAngles[PITCH]),
+            viewAngles[YAW],
+            fan,
+            BotRandomOneIn(2),
+            1.0f + BotCRandom() * kClipSpeedJitter,
+            maxMs,
+            kLeadMinMs + BotRandomInt(kLeadRandomMs)
+        )) {
+        if (g_bot_debug_state->integer) {
+            gi.Printf(
+                "BOT %s: Look-around clip from %s does not fit here\n",
+                controlledEnt->client->pers.netname,
+                clip->source.c_str()
+            );
+        }
+        return false;
+    }
+
+    if (g_bot_debug_state->integer) {
+        gi.Printf(
+            "BOT %s: Pausing with look-around clip from %s, %.1fs\n",
+            controlledEnt->client->pers.netname,
+            clip->source.c_str(),
+            m_idle.lookClip.Duration() / 1000.0f
+        );
+    }
+    return true;
+}
+
 // Added in OPM
 //  Follow the view during each look-around, and hand it over to be measured when it ends
 void BotController::TraceLookAround()
@@ -2094,7 +2151,7 @@ void BotController::TraceLookAround()
         && !m_sequence.IsActive()) {
         if (IsInvestigating() && m_curious.phase == BotCuriousPhase::LookAround) {
             kind = BotLookKind::Investigation;
-        } else if (m_idle.pausing && !IsInvestigating()) {
+        } else if (m_idle.pausing && !m_idle.atCorner && !IsInvestigating()) {
             kind = BotLookKind::IdlePause;
         }
     }
@@ -2577,6 +2634,19 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
             intent.moveClearReason = BotMoveClearReason::IdlePause;
             intent.run       = false;
 
+            if (m_idle.lookClip.IsActive()) {
+                const std::optional<BotLookPoint> view = m_idle.lookClip.Sample(level.inttime);
+                if (view) {
+                    intent.aimType   = BotAimDirective::PlayAngles;
+                    intent.aimAngles = Vector(view->pitch, AngleMod(view->yaw), 0);
+                    return intent;
+                }
+
+                // Over, or interrupted: the pause ends with it
+                m_idle.pauseTime = level.inttime;
+                return intent;
+            }
+
             if (level.inttime >= m_idle.lookTime) {
                 m_idle.lookTime = level.inttime + 800 + (int)BotRandom(1200.0f);
 
@@ -2624,6 +2694,7 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
             const int duration = corner ? 800 + (int)BotRandom(1200.0f) : 1500 + (int)BotRandom(2500.0f);
 
             m_idle.pausing         = true;
+            m_idle.atCorner        = corner;
             m_idle.pauseTime       = level.inttime + duration;
             m_idle.lookTime        = level.inttime + (corner ? 0 : 500);
             m_idle.pauseLookDir    = corner ? pathDir : vec_zero;
@@ -2631,6 +2702,12 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
             m_idle.lastPathDir     = vec_zero;
             intent.moveClearReason = BotMoveClearReason::IdlePause;
             intent.run             = false;
+
+            m_idle.lookClip.Stop();
+            if (!corner && StartIdleLookClip(duration)) {
+                m_idle.pauseTime     = level.inttime + m_idle.lookClip.Duration();
+                m_idle.nextPauseTime = m_idle.pauseTime + BOT_IDLE_PAUSE_GAP_MS + (int)BotRandom(BOT_IDLE_PAUSE_GAP_MS);
+            }
             return intent;
         }
     }
@@ -2834,8 +2911,8 @@ BotResolvedCommand BotController::ResolveIntents(
     const bool idleOnly = tactical.mode == BotTacticalMode::Idle && combat.mode == BotEngagementMode::None
                        && m_hazardMode == BotHazardMode::None && !controlledEnt->GetLadder();
 
-    if ((resolved.aimType == BotAimDirective::None || idleOnly) && m_reaction.lookUntil > level.inttime
-        && m_reaction.lookPos != vec_zero) {
+    if ((resolved.aimType == BotAimDirective::None || (idleOnly && resolved.aimType != BotAimDirective::PlayAngles))
+        && m_reaction.lookUntil > level.inttime && m_reaction.lookPos != vec_zero) {
         resolved.aimType   = BotAimDirective::AimAtPoint;
         resolved.aimTarget = m_reaction.lookPos;
         BotSetMoveClearReason(resolved.moveClearReason, m_reaction.moveClearReason);
@@ -3826,7 +3903,12 @@ bool BotController::NoticeEvent(
     }
 
     if (isNoticed && distance <= g_bot_investigate_radius->value) {
-        GlanceToward(approxPos);
+        if (m_idle.lookClip.IsActive()) {
+            // Looking around during a pause: the next look goes toward the sound
+            m_idle.lookClip.Steer((approxPos - controlledEnt->origin).toYaw());
+        } else {
+            GlanceToward(approxPos);
+        }
     }
 
     return false;
