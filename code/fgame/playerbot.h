@@ -489,6 +489,7 @@ struct BotIdleBehavior {
 struct BotLookTrace {
     std::optional<BotLookKind> kind;
     std::vector<BotLookPoint>  points;
+    std::vector<BotRunPoint>   run; // Running on patrol or to a sound
 
     void reset() { *this = BotLookTrace(); }
 };
@@ -957,6 +958,7 @@ private:
     void                          BuildLookFan(BotLookFan& fan);
     bool                          StartIdleLookClip(int maxMs);
     void                          TraceLookAround();
+    void                          TraceRun();
     void        GlanceToward(const Vector& lookPos);
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);

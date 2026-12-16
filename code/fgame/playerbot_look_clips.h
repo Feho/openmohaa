@@ -146,6 +146,29 @@ struct BotLookStats {
 };
 
 /**
+ * @brief Where the view and the feet were, while running.
+ */
+struct BotRunPoint {
+    int   time = 0; // Milliseconds
+    float x    = 0.0f;
+    float y    = 0.0f;
+    float yaw  = 0.0f;
+};
+
+/**
+ * @brief How far the view strays from the direction of running, and for how long.
+ */
+struct BotRunStats {
+    std::vector<float> offsets;      // Degrees between the view and the direction of running, per point
+    std::vector<float> offPathTimes; // Milliseconds of each look away from the path
+    std::vector<float> onPathTimes;  // Milliseconds along the path between two of them
+    int                numRuns = 0;
+
+    void Add(const std::vector<BotRunPoint>& points);
+    void Clear();
+};
+
+/**
  * @brief Clips cut from the takes of every map, and the look-arounds bots made, for comparison.
  *
  * The take files are read the first time clips are asked for, and again after a new take was saved.
@@ -164,6 +187,8 @@ public:
 
     // A look-around a bot just finished, to measure it
     void AddBotLookAround(BotLookKind kind, const std::vector<BotLookPoint>& points);
+    // A stretch a bot just ran on patrol or to a sound, to measure where it looked
+    void AddBotRun(const std::vector<BotRunPoint>& points);
 
     void PrintReport(const BotSequenceCaller& caller);
     void ResetBotStats();
@@ -178,6 +203,8 @@ private:
 private:
     std::vector<BotLookClip>                             m_clips;
     BotLookStats                                         m_human;
+    BotRunStats                                          m_humanRuns;
+    BotRunStats                                          m_botRuns;
     std::array<BotLookStats, (size_t)BotLookKind::Count> m_bots;
     std::vector<size_t>                                  m_recent; // Clips played last, most recent at the end
     int                                                  m_revision    = -1; // Of the sequence manager when read

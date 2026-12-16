@@ -2174,8 +2174,11 @@ void BotController::TraceLookAround()
 
     if (m_lookTrace.kind && kind != m_lookTrace.kind) {
         botManager.GetLookClips().AddBotLookAround(*m_lookTrace.kind, m_lookTrace.points);
-        m_lookTrace.reset();
+        m_lookTrace.kind.reset();
+        m_lookTrace.points.clear();
     }
+
+    TraceRun();
 
     if (!kind) {
         return;
@@ -2192,6 +2195,35 @@ void BotController::TraceLookAround()
 
     m_lookTrace.kind = kind;
     m_lookTrace.points.push_back(point);
+}
+
+// Added in OPM
+//  Follow the view and the feet while running on patrol or to a sound, to compare with players running
+void BotController::TraceRun()
+{
+    // Long runs are measured in pieces, so that the trace does not grow without end
+    static constexpr size_t kMaxPoints = 1200;
+
+    const bool running = controlledEnt && !controlledEnt->IsDead() && !controlledEnt->IsSpectator() && !m_enemy.enemy
+                      && m_combat.attackTime <= level.inttime && !m_sequence.IsActive() && !controlledEnt->GetLadder()
+                      && movement.IsMoving()
+                      && (IsInvestigating() ? m_curious.phase != BotCuriousPhase::LookAround : !m_idle.pausing);
+
+    if (!running || m_lookTrace.run.size() >= kMaxPoints) {
+        botManager.GetLookClips().AddBotRun(m_lookTrace.run);
+        m_lookTrace.run.clear();
+    }
+
+    if (!running) {
+        return;
+    }
+
+    BotRunPoint point;
+    point.time = level.inttime;
+    point.x    = controlledEnt->origin.x;
+    point.y    = controlledEnt->origin.y;
+    point.yaw  = controlledEnt->client->ps.viewangles[YAW];
+    m_lookTrace.run.push_back(point);
 }
 
 // Short look toward a sound without changing movement. ResolveIntents decides whether it is applied.

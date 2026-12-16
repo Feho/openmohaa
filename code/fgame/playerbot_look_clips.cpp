@@ -49,6 +49,14 @@ static constexpr int BOT_LOOK_MAX_GAP_MS = 250;
 // The played view never looks further up or down than this
 static constexpr float BOT_LOOK_MAX_PITCH = 35.0f;
 
+// Running: faster than this, over a window of this many points on each side
+static constexpr float  BOT_RUN_MIN_SPEED   = 150.0f;
+static constexpr size_t BOT_RUN_HALF_WINDOW = 2;
+// The view is away from the path beyond this angle
+static constexpr float BOT_RUN_OFF_PATH = 20.0f;
+// Bot runs shorter than this are left out of the comparison
+static constexpr int BOT_RUN_MIN_MEASURED_MS = 1000;
+
 // Take folders: bots/sequences/<dm|obj|...>/<map>
 static constexpr int BOT_LOOK_MAX_DEPTH = 3;
 
@@ -492,6 +500,57 @@ void BotLookStats::Add(const BotLookMotion& motion)
     }
 }
 
+void BotRunStats::Add(const std::vector<BotRunPoint>& points)
+{
+    if (points.size() < 2 * BOT_RUN_HALF_WINDOW + 1) {
+        return;
+    }
+
+    numRuns++;
+
+    std::optional<int> offSince;    // Start of the current look away from the path
+    std::optional<int> lastOnSince; // End of the previous one
+
+    for (size_t i = BOT_RUN_HALF_WINDOW; i + BOT_RUN_HALF_WINDOW < points.size(); i++) {
+        const BotRunPoint& from    = points[i - BOT_RUN_HALF_WINDOW];
+        const BotRunPoint& to      = points[i + BOT_RUN_HALF_WINDOW];
+        const int          dt      = to.time - from.time;
+        const float        dx      = to.x - from.x;
+        const float        dy      = to.y - from.y;
+        const bool         running = dt > 0 && sqrtf(dx * dx + dy * dy) * 1000.0f / dt >= BOT_RUN_MIN_SPEED;
+        bool               offPath = false;
+
+        if (running) {
+            const float offset = fabsf(AngleSubtract(points[i].yaw, RAD2DEG(atan2f(dy, dx))));
+            AddValue(offsets, offset);
+            offPath = offset > BOT_RUN_OFF_PATH;
+        }
+
+        if (offPath && !offSince) {
+            offSince = points[i].time;
+            if (lastOnSince) {
+                AddValue(onPathTimes, (float)(points[i].time - *lastOnSince));
+            }
+        } else if (!offPath && offSince) {
+            AddValue(offPathTimes, (float)(points[i].time - *offSince));
+            offSince.reset();
+            // Stopping ends the stretch along the path too
+            if (running) {
+                lastOnSince = points[i].time;
+            } else {
+                lastOnSince.reset();
+            }
+        } else if (!running) {
+            lastOnSince.reset();
+        }
+    }
+}
+
+void BotRunStats::Clear()
+{
+    *this = BotRunStats();
+}
+
 void BotLookStats::Clear()
 {
     *this = BotLookStats();
@@ -506,6 +565,7 @@ void BotLookClips::Cleanup()
     m_clips.clear();
     m_recent.clear();
     m_human.Clear();
+    m_humanRuns.Clear();
     ResetBotStats();
     m_revision    = -1;
     m_numTakes    = 0;
@@ -514,6 +574,7 @@ void BotLookClips::Cleanup()
 
 void BotLookClips::ResetBotStats()
 {
+    m_botRuns.Clear();
     for (BotLookStats& stats : m_bots) {
         stats.Clear();
     }
@@ -589,6 +650,15 @@ const BotLookClip *BotLookClips::PickClip(BotLookKind kind)
     return &m_clips[picked];
 }
 
+void BotLookClips::AddBotRun(const std::vector<BotRunPoint>& points)
+{
+    if (points.size() < 2 || points.back().time - points.front().time < BOT_RUN_MIN_MEASURED_MS) {
+        return;
+    }
+
+    m_botRuns.Add(points);
+}
+
 void BotLookClips::AddBotLookAround(BotLookKind kind, const std::vector<BotLookPoint>& points)
 {
     if (points.size() < 2 || points.back().time - points.front().time < BOT_LOOK_MIN_MEASURED_MS) {
@@ -643,6 +713,7 @@ void BotLookClips::Refresh()
     m_clips.clear();
     m_recent.clear();
     m_human.Clear();
+    m_humanRuns.Clear();
     m_revision    = manager.GetRevision();
     m_numTakes    = 0;
     m_numBadTakes = 0;
@@ -663,6 +734,17 @@ void BotLookClips::Refresh()
         }
 
         CutClips(*take, path, m_clips);
+
+        std::vector<BotRunPoint> run;
+        for (const BotSequenceSample& sample : take->samples) {
+            BotRunPoint point;
+            point.time = sample.time;
+            point.x    = sample.origin.x;
+            point.y    = sample.origin.y;
+            point.yaw  = sample.yaw;
+            run.push_back(point);
+        }
+        m_humanRuns.Add(run);
     }
 
     for (const BotLookClip& clip : m_clips) {
@@ -866,5 +948,47 @@ void BotLookClips::PrintReport(const BotSequenceCaller& caller)
                 inRange(stats.overshoots, m_human.overshoots)
             );
         }
+    }
+
+    caller.Print("running, 25th / median / 75th percentile:");
+    caller.Print("%-20s %6s %22s %20s %20s", "", "runs", "view off path (deg)", "look away (ms)", "along path (ms)");
+
+    const auto printRunRow = [&](const char *label, const BotRunStats& stats)
+    {
+        const auto cell = [](const std::vector<float>& values) -> str
+        {
+            if (values.empty()) {
+                return "-";
+            }
+            return va(
+                "%.0f / %.0f / %.0f", Percentile(values, 0.25f), Percentile(values, 0.5f), Percentile(values, 0.75f)
+            );
+        };
+
+        const auto numOff = std::count_if(
+            stats.offsets.begin(), stats.offsets.end(), [](float offset) { return offset > BOT_RUN_OFF_PATH; }
+        );
+
+        caller.Print(
+            "%-20s %6d %22s %20s %20s %13.0f%%",
+            label,
+            stats.numRuns,
+            cell(stats.offsets).c_str(),
+            cell(stats.offPathTimes).c_str(),
+            cell(stats.onPathTimes).c_str(),
+            stats.offsets.empty() ? 0.0f : 100.0f * numOff / stats.offsets.size()
+        );
+    };
+
+    printRunRow("humans (all takes)", m_humanRuns);
+    printRunRow("bots", m_botRuns);
+    if (m_botRuns.numRuns) {
+        caller.Print(
+            "%-20s bot median within the human 25th-75th: view off path %s, look away %s, along path %s",
+            "",
+            inRange(m_botRuns.offsets, m_humanRuns.offsets),
+            inRange(m_botRuns.offPathTimes, m_humanRuns.offPathTimes),
+            inRange(m_botRuns.onPathTimes, m_humanRuns.onPathTimes)
+        );
     }
 }
