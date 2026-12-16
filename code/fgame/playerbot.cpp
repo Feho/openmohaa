@@ -1867,6 +1867,13 @@ void BotController::SetInvestigationAim(BotCombatIntent& intent, bool lookAtSoun
         if (delta.lengthXYSquared() < Square(BOT_INVESTIGATE_MIN_AIM_DIST)
             || !controlledEnt->CanSee(lookPos, m_profile.spotPeripheralFov, 2048, false)) {
             intent.aimType = BotAimDirective::AimAlongPath;
+
+            if (g_bot_run_gaze->integer && !controlledEnt->GetLadder()) {
+                if (const std::optional<Vector> target = RunGazeTarget()) {
+                    intent.aimType   = BotAimDirective::AimAtPoint;
+                    intent.aimTarget = *target;
+                }
+            }
             return;
         }
     }
@@ -2195,6 +2202,112 @@ void BotController::TraceLookAround()
 
     m_lookTrace.kind = kind;
     m_lookTrace.points.push_back(point);
+}
+
+// A duration drawn so that its quartiles are those given, as measured on players
+static int DrawMeasuredDuration(float random01, const std::array<float, 5>& quantiles)
+{
+    // quantiles: shortest, 25th, median, 75th, longest
+    const float pos   = Q_clamp_float(random01, 0.0f, 1.0f) * 4.0f;
+    const int   index = Q_min((int)pos, 3);
+    return (int)(quantiles[index] + (quantiles[index + 1] - quantiles[index]) * (pos - index));
+}
+
+// Added in OPM
+//  While running, players look along their path, then for a moment at something to the side: an open
+//  direction or where an enemy may be, mostly 30 to 50 degrees off, at most 90. Returns the point to look
+//  at, or nothing to look along the path.
+std::optional<Vector> BotController::RunGazeTarget()
+{
+    // Measured on players running in recorded takes, in milliseconds
+    static constexpr std::array<float, 5> kAwayMs      = {100, 198, 350, 754, 1500};
+    static constexpr std::array<float, 5> kAlongMs     = {100, 201, 306, 552, 1200};
+    static constexpr float                kStepYaw     = 15.0f;
+    static constexpr float                kMinOffset   = 30.0f;
+    static constexpr float                kMaxOffset   = 90.0f;
+    static constexpr float                kMinOpen     = 192.0f;
+    static constexpr float                kFarOpen     = 1024.0f;
+    static constexpr float                kCornerDist  = 96.0f;
+    static constexpr float                kBeliefAngle = 20.0f;
+    static constexpr int                  kStaleMs     = 300;
+    // The measured durations start once the view is there, and the view takes this long per degree to turn
+    static constexpr float kTurnMsPerDegree = 1000.0f / 300.0f;
+
+    if (level.inttime - m_runGaze.lastTime > kStaleMs) {
+        m_runGaze.reset();
+        m_runGaze.until = level.inttime + DrawMeasuredDuration(BotRandom(), kAlongMs);
+    }
+    m_runGaze.lastTime = level.inttime;
+
+    const std::optional<float> cornerDist = movement.GetDistanceToNextCorner();
+    const bool                 nearCorner = cornerDist && *cornerDist < kCornerDist;
+
+    if (m_runGaze.away) {
+        if (level.inttime < m_runGaze.until && !nearCorner) {
+            return m_runGaze.target;
+        }
+        m_runGaze.away  = false;
+        m_runGaze.until = level.inttime + DrawMeasuredDuration(BotRandom(), kAlongMs);
+        return std::nullopt;
+    }
+
+    if (level.inttime < m_runGaze.until || nearCorner) {
+        return std::nullopt;
+    }
+
+    Vector pathDir = movement.GetCurrentPathDirection();
+    pathDir.z      = 0;
+    if (pathDir.normalize() <= 0) {
+        return std::nullopt;
+    }
+
+    const Vector eyes      = controlledEnt->EyePosition();
+    const float  pathYaw   = pathDir.toYaw();
+    const Vector beliefPos = beliefMap.GetHighestBeliefPos(controlledEnt->origin);
+    const float  beliefYaw = beliefPos != vec_zero ? (beliefPos - controlledEnt->origin).toYaw() : 0.0f;
+
+    std::optional<Vector> best;
+    float                 bestScore = 0.0f;
+
+    for (float offset = kMinOffset; offset <= kMaxOffset; offset += kStepYaw) {
+        for (float side : {-1.0f, 1.0f}) {
+            const float yaw = pathYaw + offset * side;
+            Vector      forward;
+            AngleVectors(Vector(0, yaw, 0), forward, NULL, NULL);
+
+            const trace_t trace = G_Trace(
+                eyes, vec_zero, vec_zero, eyes + forward * kFarOpen, controlledEnt, MASK_SOLID, false, "BotRunGaze"
+            );
+            const float open = trace.startsolid ? 0.0f : trace.fraction * kFarOpen;
+            if (open < kMinOpen) {
+                continue;
+            }
+
+            // Players look 30 to 50 degrees off the most, as forward and strafe keys together give
+            const float weight = offset <= 50.0f ? 1.0f : offset <= 70.0f ? 0.6f : 0.35f;
+            float       score  = weight * (0.5f + open / kFarOpen) + BotRandom(0.3f);
+            if (beliefPos != vec_zero && fabsf(AngleSubtract(yaw, beliefYaw)) < kBeliefAngle) {
+                score += 1.0f;
+            }
+
+            if (!best || score > bestScore) {
+                best      = eyes + forward * open;
+                bestScore = score;
+            }
+        }
+    }
+
+    if (!best) {
+        m_runGaze.until = level.inttime + DrawMeasuredDuration(BotRandom(), kAlongMs);
+        return std::nullopt;
+    }
+
+    const float offset = fabsf(AngleSubtract((*best - controlledEnt->origin).toYaw(), pathYaw));
+
+    m_runGaze.away   = true;
+    m_runGaze.target = *best;
+    m_runGaze.until  = level.inttime + (int)(offset * kTurnMsPerDegree) + DrawMeasuredDuration(BotRandom(), kAwayMs);
+    return m_runGaze.target;
 }
 
 // Added in OPM
@@ -2773,7 +2886,12 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
     } else {
         intent.aimType = BotAimDirective::AimAlongPath;
 
-        if (movement.IsMoving()) {
+        if (movement.IsMoving() && g_bot_run_gaze->integer && !controlledEnt->GetLadder()) {
+            if (const std::optional<Vector> target = RunGazeTarget()) {
+                intent.aimType   = BotAimDirective::AimAtPoint;
+                intent.aimTarget = *target;
+            }
+        } else if (movement.IsMoving()) {
             if (m_idle.scanTarget != vec_zero) {
                 if (level.inttime >= m_idle.scanUntil) {
                     m_idle.scanTarget   = vec_zero;

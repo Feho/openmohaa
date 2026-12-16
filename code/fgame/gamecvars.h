@@ -364,6 +364,7 @@ extern cvar_t *g_bot_debug_tactical_spots;
 extern cvar_t *g_bot_investigate_max;
 extern cvar_t *g_bot_investigate_radius;
 extern cvar_t *g_bot_look_clips;
+extern cvar_t *g_bot_run_gaze;
 
 // Added in OPM
 //  Recorded takes played by idle bots on patrol: how often, and how far the start may be

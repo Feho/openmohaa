@@ -184,6 +184,8 @@ public:
     void   ClearMove(bool completed = false);
     Vector GetCurrentGoal() const;
     Vector GetCurrentPathDirection() const;
+    // Distance to the next bend of the path, nothing when the path goes straight to its end
+    std::optional<float> GetDistanceToNextCorner() const;
     void   SetWaitingForLadder(FuncLadder *ladder);
 
 private:
@@ -486,6 +488,17 @@ struct BotIdleBehavior {
 
 // Added in OPM
 //  The view of a bot during a look-around, measured once it ends to compare it with humans
+// Added in OPM
+//  Where the view goes while running: along the path, or for a moment at something to the side
+struct BotRunGazeState {
+    bool   away     = false;    // Looking at target, not along the path
+    int    until    = 0;        // End of the current look away, or of the current stretch along the path
+    int    lastTime = 0;        // Last frame the gaze was used, an older state is started over
+    Vector target   = vec_zero; // Point looked at while away
+
+    void reset() { *this = BotRunGazeState(); }
+};
+
 struct BotLookTrace {
     std::optional<BotLookKind> kind;
     std::vector<BotLookPoint>  points;
@@ -864,6 +877,7 @@ private:
     BotOverwatchState m_overwatch;
     BotIdleBehavior   m_idle;
     BotLookTrace      m_lookTrace;
+    BotRunGazeState   m_runGaze;
     BotReactionState  m_reaction;
 
     BotSequencePlayback m_sequence;
@@ -959,6 +973,7 @@ private:
     bool                          StartIdleLookClip(int maxMs);
     void                          TraceLookAround();
     void                          TraceRun();
+    std::optional<Vector>         RunGazeTarget();
     void        GlanceToward(const Vector& lookPos);
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);

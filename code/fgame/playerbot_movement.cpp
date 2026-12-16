@@ -1455,6 +1455,26 @@ Vector BotMovement::GetCurrentGoal() const
     return controlledEntity->origin;
 }
 
+std::optional<float> BotMovement::GetDistanceToNextCorner() const
+{
+    // Below this, the next point of the path is its end, not a bend
+    static constexpr float kEndDist = 32.0f;
+
+    if (!controlledEntity || !m_pPath || !m_pPath->GetNodeCount()
+        || m_pPath->HasReachedGoal(controlledEntity->origin)) {
+        return std::nullopt;
+    }
+
+    const Vector delta  = m_pPath->GetCurrentDelta();
+    const Vector corner = controlledEntity->origin + Vector(delta[0], delta[1], 0);
+    const Vector toEnd  = m_pPath->GetDestination() - corner;
+
+    if (toEnd.lengthXYSquared() <= Square(kEndDist)) {
+        return std::nullopt;
+    }
+    return delta.lengthXY();
+}
+
 Vector BotMovement::GetCurrentPathDirection() const
 {
     if (!m_pPath) {
