@@ -392,6 +392,9 @@ struct BotCuriousState {
     float           lookBaseYaw        = 0.0f;     // Yaw the look-around sweeps around
     float           lookSide           = 1.0f;     // Side the sweep starts with (1 or -1)
     Vector          lookAngles         = vec_zero; // View angles of the current look-around step
+    bool            lookStarted        = false;    // The look-around has begun
+    bool            lookWantsClip      = false;    // Turning to the sound, then playing a recorded clip
+    BotLookPlayback lookClip;
     // Not part of one investigation: a place this bot has just checked or could not reach
     Vector ignorePos   = vec_zero;
     int    ignoreUntil = 0;
@@ -531,7 +534,8 @@ enum class BotAimDirective {
     None,
     AimAtPoint,
     AimAlongPath,
-    SetAngles
+    SetAngles,
+    PlayAngles // The exact view, from a recorded clip
 };
 
 enum class BotButtonAction {
@@ -946,6 +950,7 @@ private:
     void        SetInvestigationAim(BotCombatIntent& intent, bool lookAtSound);
     void        AdvanceInvestigation(BotCombatIntent& intent);
     bool        AdvanceLookAround(BotCombatIntent& intent);
+    void                          BuildLookFan(BotLookFan& fan);
     void                          TraceLookAround();
     void        GlanceToward(const Vector& lookPos);
     bool        IsScriptControlled(void) const;

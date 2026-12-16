@@ -27,6 +27,26 @@ static constexpr int BOT_LOOK_MIN_MEASURED_MS = 500;
 // Values kept per measure, so that a long-running server does not grow without end
 static constexpr size_t BOT_LOOK_MAX_VALUES = 20000;
 
+// Fewer clips than this for a kind of look-around would make them repeat: bots use their sweep then
+static constexpr size_t BOT_LOOK_MIN_CLIPS = 6;
+// Clips played last that a bot does not pick again, at most this many and half of those it may pick
+static constexpr size_t BOT_LOOK_RECENT = 4;
+
+// A turn is stretched at most this much to end on an open direction, keeping its duration
+static constexpr float BOT_LOOK_MIN_STRETCH = 0.5f;
+static constexpr float BOT_LOOK_MAX_STRETCH = 2.0f;
+// The view never holds on a wall closer than this
+static constexpr float BOT_LOOK_MIN_OPEN = 128.0f;
+// Farther than this, a view is as open as any other
+static constexpr float BOT_LOOK_FAR_OPEN = 1024.0f;
+// Holding within this of an earlier hold looks at the same thing again
+static constexpr float BOT_LOOK_SAME_HOLD = 20.0f;
+// Steps of the fan, and how far a hold may land on either side of a step
+static constexpr float BOT_LOOK_FAN_STEP    = 360.0f / BOT_LOOK_FAN_SIZE;
+static constexpr float BOT_LOOK_HOLD_JITTER = 5.0f;
+// The played view never looks further up or down than this
+static constexpr float BOT_LOOK_MAX_PITCH = 35.0f;
+
 // Take folders: bots/sequences/<dm|obj|...>/<map>
 static constexpr int BOT_LOOK_MAX_DEPTH = 3;
 
@@ -40,6 +60,12 @@ static float AngularSpeed(const BotLookPoint& from, const BotLookPoint& to)
     const float dYaw   = to.yaw - from.yaw;
     const float dPitch = to.pitch - from.pitch;
     return sqrtf(dYaw * dYaw + dPitch * dPitch) * 1000.0f / dt;
+}
+
+// -1 to 1
+static float BotLookRandom()
+{
+    return G_CRandom(1.0f);
 }
 
 static float Percentile(std::vector<float> values, float fraction)
@@ -56,6 +82,226 @@ static float Percentile(std::vector<float> values, float fraction)
         return values.back();
     }
     return values[index] + (values[index + 1] - values[index]) * (pos - index);
+}
+
+//
+// BotLookFan
+//
+
+int BotLookFan::IndexOf(float yaw) const
+{
+    const float offset = AngleMod(yaw - baseYaw);
+    return (int)floorf(offset / BOT_LOOK_FAN_STEP + 0.5f) % BOT_LOOK_FAN_SIZE;
+}
+
+float BotLookFan::YawOf(int index) const
+{
+    return baseYaw + index * BOT_LOOK_FAN_STEP;
+}
+
+//
+// BotLookPlayback
+//
+
+bool BotLookPlayback::Start(
+    const BotLookClip& clip, int time, float pitch, float yaw, const BotLookFan& fan, bool mirror, float speed
+)
+{
+    Stop();
+
+    if (clip.points.size() < 2 || clip.motion.turns.empty() || speed <= 0.0f) {
+        return false;
+    }
+
+    m_points = clip.points;
+    if (mirror) {
+        for (BotLookPoint& point : m_points) {
+            point.yaw = -point.yaw;
+        }
+    }
+
+    m_fan        = fan;
+    m_startPitch = pitch;
+    m_startTime  = time;
+    m_speed      = speed;
+    m_yaws.assign(m_points.size(), 0.0f);
+
+    // Until the first turn, the view stays where the bot already looks
+    for (size_t i = 0; i <= clip.motion.turns.front().start; i++) {
+        m_yaws[i] = yaw + m_points[i].yaw - m_points[0].yaw;
+    }
+    m_heldYaws = {yaw};
+
+    Plan(0);
+
+    if (m_turns.empty()) {
+        Stop();
+        return false;
+    }
+
+    m_active = true;
+    return true;
+}
+
+void BotLookPlayback::Stop()
+{
+    m_points.clear();
+    m_turns.clear();
+    m_yaws.clear();
+    m_heldYaws.clear();
+    m_steerYaw.reset();
+    m_numPoints = 0;
+    m_index     = 0;
+    m_active    = false;
+}
+
+bool BotLookPlayback::IsActive() const
+{
+    return m_active;
+}
+
+int BotLookPlayback::Duration() const
+{
+    if (!m_numPoints) {
+        return 0;
+    }
+    return (int)(m_points[m_numPoints - 1].time / m_speed);
+}
+
+float BotLookPlayback::ClipTime(int time) const
+{
+    return (time - m_startTime) * m_speed;
+}
+
+void BotLookPlayback::Plan(size_t firstTurn)
+{
+    // The turns are analyzed again from the clip, as an earlier plan may have dropped some
+    const BotLookMotion motion = BotLookMotion::Analyze(m_points);
+
+    m_turns.assign(motion.turns.begin(), motion.turns.begin() + Q_min(firstTurn, motion.turns.size()));
+    m_heldYaws.resize(Q_min(m_heldYaws.size(), firstTurn + 1));
+    m_numPoints = m_points.size();
+
+    for (size_t t = firstTurn; t < motion.turns.size(); t++) {
+        const BotLookTurn& turn  = motion.turns[t];
+        const float        from  = m_yaws[turn.start];
+        const float        angle = m_points[turn.end].yaw - m_points[turn.start].yaw;
+
+        std::optional<float> bestStretch;
+        float                bestScore = 0.0f;
+
+        if (fabsf(angle) >= 1.0f) {
+            for (int i = 0; i < BOT_LOOK_FAN_SIZE; i++) {
+                if (m_fan.distance[i] < BOT_LOOK_MIN_OPEN) {
+                    continue;
+                }
+
+                // Turn the same way as the clip, toward this direction
+                float delta = AngleSubtract(m_fan.YawOf(i), from) + BotLookRandom() * BOT_LOOK_HOLD_JITTER;
+                if (angle > 0.0f && delta <= 0.0f) {
+                    delta += 360.0f;
+                } else if (angle < 0.0f && delta >= 0.0f) {
+                    delta -= 360.0f;
+                }
+
+                const float stretch = delta / angle;
+                if (stretch < BOT_LOOK_MIN_STRETCH || stretch > BOT_LOOK_MAX_STRETCH) {
+                    continue;
+                }
+
+                const float target = from + delta;
+                float       score  = Q_min(m_fan.distance[i], BOT_LOOK_FAR_OPEN) / BOT_LOOK_FAR_OPEN;
+
+                score += m_fan.interest[i];
+                score -= 0.3f * fabsf(log2f(stretch));
+                for (float held : m_heldYaws) {
+                    if (fabsf(AngleSubtract(target, held)) < BOT_LOOK_SAME_HOLD) {
+                        score -= 0.3f;
+                        break;
+                    }
+                }
+                if (m_steerYaw && t == firstTurn) {
+                    score -= 2.0f * fabsf(AngleSubtract(target, *m_steerYaw)) / 180.0f;
+                }
+                score += 0.15f * (BotLookRandom() + 1.0f) * 0.5f;
+
+                if (!bestStretch || score > bestScore) {
+                    bestStretch = stretch;
+                    bestScore   = score;
+                }
+            }
+        } else {
+            bestStretch = 1.0f;
+        }
+
+        if (!bestStretch) {
+            // Nowhere open to turn to: the clip ends on the hold before this turn
+            m_numPoints = turn.start + 1;
+            break;
+        }
+
+        for (size_t i = turn.start + 1; i <= turn.end; i++) {
+            m_yaws[i] = from + (m_points[i].yaw - m_points[turn.start].yaw) * *bestStretch;
+        }
+
+        const size_t holdEnd = t + 1 < motion.turns.size() ? motion.turns[t + 1].start : m_points.size() - 1;
+        for (size_t i = turn.end + 1; i <= holdEnd; i++) {
+            m_yaws[i] = m_yaws[turn.end] + m_points[i].yaw - m_points[turn.end].yaw;
+        }
+
+        m_turns.push_back(turn);
+        m_heldYaws.push_back(m_yaws[turn.end]);
+    }
+
+    m_steerYaw.reset();
+}
+
+void BotLookPlayback::Steer(float yaw)
+{
+    if (!m_active) {
+        return;
+    }
+
+    const float now = m_points[m_index].time;
+    for (size_t t = 0; t < m_turns.size(); t++) {
+        if (m_points[m_turns[t].start].time > now) {
+            m_steerYaw = yaw;
+            Plan(t);
+            return;
+        }
+    }
+}
+
+std::optional<BotLookPoint> BotLookPlayback::Sample(int time)
+{
+    if (!m_active) {
+        return std::nullopt;
+    }
+
+    const float  clipTime = ClipTime(time);
+    const size_t last     = m_numPoints - 1;
+
+    if (clipTime > m_points[last].time) {
+        Stop();
+        return std::nullopt;
+    }
+
+    while (m_index < last && m_points[m_index + 1].time <= clipTime) {
+        m_index++;
+    }
+
+    const size_t next = Q_min(m_index + 1, last);
+    const int    span = m_points[next].time - m_points[m_index].time;
+    const float  frac = span > 0 ? Q_clamp_float((clipTime - m_points[m_index].time) / span, 0.0f, 1.0f) : 0.0f;
+
+    const float yaw   = m_yaws[m_index] + (m_yaws[next] - m_yaws[m_index]) * frac;
+    const float pitch = m_points[m_index].pitch + (m_points[next].pitch - m_points[m_index].pitch) * frac;
+
+    BotLookPoint view;
+    view.time  = time;
+    view.pitch = Q_clamp_float(m_startPitch + pitch - m_points[0].pitch, -BOT_LOOK_MAX_PITCH, BOT_LOOK_MAX_PITCH);
+    view.yaw   = yaw;
+    return view;
 }
 
 //
@@ -221,6 +467,7 @@ void BotLookStats::Clear()
 void BotLookClips::Cleanup()
 {
     m_clips.clear();
+    m_recent.clear();
     m_human.Clear();
     ResetBotStats();
     m_revision    = -1;
@@ -239,6 +486,69 @@ const std::vector<BotLookClip>& BotLookClips::GetClips()
 {
     Refresh();
     return m_clips;
+}
+
+static void ClipLengthRange(BotLookKind kind, int& minMs, int& maxMs)
+{
+    if (kind == BotLookKind::IdlePause) {
+        minMs = 1500;
+        maxMs = 4000;
+    } else {
+        minMs = 2000;
+        maxMs = 6000;
+    }
+}
+
+void BotLookClips::EligibleClips(BotLookKind kind, std::vector<size_t>& eligible) const
+{
+    int minMs, maxMs;
+    ClipLengthRange(kind, minMs, maxMs);
+
+    for (size_t i = 0; i < m_clips.size(); i++) {
+        const int duration = m_clips[i].Duration();
+        if (duration >= minMs && duration <= maxMs && !m_clips[i].motion.turns.empty()) {
+            eligible.push_back(i);
+        }
+    }
+}
+
+bool BotLookClips::CanPickClip(BotLookKind kind)
+{
+    Refresh();
+
+    std::vector<size_t> eligible;
+    EligibleClips(kind, eligible);
+    return eligible.size() >= BOT_LOOK_MIN_CLIPS;
+}
+
+const BotLookClip *BotLookClips::PickClip(BotLookKind kind)
+{
+    Refresh();
+
+    std::vector<size_t> eligible;
+    EligibleClips(kind, eligible);
+    if (eligible.size() < BOT_LOOK_MIN_CLIPS) {
+        return nullptr;
+    }
+
+    const size_t numAvoided = Q_min(BOT_LOOK_RECENT, eligible.size() / 2);
+    const size_t firstKept  = m_recent.size() > numAvoided ? m_recent.size() - numAvoided : 0;
+
+    std::vector<size_t> fresh;
+    for (size_t index : eligible) {
+        if (std::find(m_recent.begin() + firstKept, m_recent.end(), index) == m_recent.end()) {
+            fresh.push_back(index);
+        }
+    }
+
+    const size_t picked = fresh[Q_min((size_t)G_Random((float)fresh.size()), fresh.size() - 1)];
+
+    m_recent.push_back(picked);
+    if (m_recent.size() > BOT_LOOK_RECENT) {
+        m_recent.erase(m_recent.begin());
+    }
+
+    return &m_clips[picked];
 }
 
 void BotLookClips::AddBotLookAround(BotLookKind kind, const std::vector<BotLookPoint>& points)
@@ -293,6 +603,7 @@ void BotLookClips::Refresh()
     }
 
     m_clips.clear();
+    m_recent.clear();
     m_human.Clear();
     m_revision    = manager.GetRevision();
     m_numTakes    = 0;

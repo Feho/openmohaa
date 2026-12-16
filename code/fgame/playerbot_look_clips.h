@@ -53,6 +53,64 @@ struct BotLookClip {
     float YawRange() const;
 };
 
+// Directions, all around the bot, in which a look-around checks how far the view goes
+static constexpr int BOT_LOOK_FAN_SIZE = 24;
+
+/**
+ * @brief How far the view goes in each direction around the bot, at eye level.
+ */
+struct BotLookFan {
+    float baseYaw = 0.0f; // Yaw of the first direction, the others follow every 15 degrees
+    std::array<float, BOT_LOOK_FAN_SIZE> distance = {}; // Units before something blocks the view
+    std::array<float, BOT_LOOK_FAN_SIZE> interest = {}; // 0 to 1, for example toward where an enemy may be
+
+    int   IndexOf(float yaw) const;
+    float YawOf(int index) const;
+};
+
+/**
+ * @brief Plays a clip on a bot's view.
+ *
+ * The turns keep their timing and their motion, but each turn is stretched (0.5x to 2x of its angle,
+ * same duration) so that the view stops on an open direction. A turn that cannot end on one ends the clip.
+ */
+class BotLookPlayback
+{
+public:
+    // Plans the holds from the view the bot has now. Returns false when the clip cannot be played from here.
+    bool
+    Start(const BotLookClip& clip, int time, float pitch, float yaw, const BotLookFan& fan, bool mirror, float speed);
+    void Stop();
+    bool IsActive() const;
+
+    // The view at this time (pitch and yaw, which may be past 360), or nothing once the clip is over
+    std::optional<BotLookPoint> Sample(int time);
+
+    // The next turn that has not started yet ends as close as it can to this yaw
+    void Steer(float yaw);
+
+    int Duration() const; // Milliseconds of game time
+
+private:
+    // Maps the clip's yaws from this turn on, and drops the turns that cannot end on an open direction
+    void  Plan(size_t firstTurn);
+    float ClipTime(int time) const;
+
+private:
+    std::vector<BotLookPoint> m_points; // The clip, mirrored if asked
+    std::vector<BotLookTurn>  m_turns;
+    std::vector<float>        m_yaws;          // Yaw the bot plays at each point
+    size_t                    m_numPoints = 0; // Points played, the rest was cut off by planning
+    BotLookFan                m_fan;
+    std::optional<float>      m_steerYaw;
+    std::vector<float>        m_heldYaws; // Where the view held so far, to look elsewhere next
+    float                     m_startPitch = 0.0f;
+    int                       m_startTime  = 0;
+    float                     m_speed      = 1.0f;
+    size_t                    m_index      = 0; // Point at or before the last sampled time
+    bool                      m_active     = false;
+};
+
 enum class BotLookKind {
     Investigation, // Arrived where a sound came from
     IdlePause,     // Patrol pause on arrival or at a corner
@@ -85,6 +143,11 @@ public:
 
     const std::vector<BotLookClip>& GetClips();
 
+    // A clip of the right length for this kind of look-around, not one played recently.
+    // Nothing when there are too few clips to give variety: the bot then uses its scripted sweep.
+    const BotLookClip *PickClip(BotLookKind kind);
+    bool               CanPickClip(BotLookKind kind);
+
     // A look-around a bot just finished, to measure it
     void AddBotLookAround(BotLookKind kind, const std::vector<BotLookPoint>& points);
 
@@ -95,12 +158,14 @@ public:
 
 private:
     void Refresh();
+    void EligibleClips(BotLookKind kind, std::vector<size_t>& eligible) const;
     void ListTakeFiles(const str& directory, int depth, std::vector<str>& paths) const;
 
 private:
     std::vector<BotLookClip>                             m_clips;
     BotLookStats                                         m_human;
     std::array<BotLookStats, (size_t)BotLookKind::Count> m_bots;
+    std::vector<size_t>                                  m_recent; // Clips played last, most recent at the end
     int                                                  m_revision    = -1; // Of the sequence manager when read
     int                                                  m_numTakes    = 0;
     int                                                  m_numBadTakes = 0;

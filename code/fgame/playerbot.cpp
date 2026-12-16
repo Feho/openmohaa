@@ -1949,8 +1949,8 @@ void BotController::AdvanceInvestigation(BotCombatIntent& intent)
     SetInvestigationAim(intent, false);
 }
 
-// Sweep the view around the direction of the sound. Returns false when the sweep is over.
-// Keep this self-contained: recorded human look-around clips are meant to replace it.
+// Look around the direction of the sound, like a recorded clip or with the scripted sweep.
+// Returns false when the look-around is over.
 bool BotController::AdvanceLookAround(BotCombatIntent& intent)
 {
     static constexpr float kYawOffsets[]  = {10.0f, 55.0f, -35.0f, -80.0f};
@@ -1960,20 +1960,82 @@ bool BotController::AdvanceLookAround(BotCombatIntent& intent)
     static constexpr int   kStepRandomMs  = 350;
     static constexpr int   kNumSteps      = ARRAY_LEN(kYawOffsets);
     static constexpr int   kMaxDurationMs = (kNumSteps + 1) * (kStepMinMs + kStepRandomMs);
+    // A clip starts once the view faces the sound, or after this long
+    static constexpr int   kFaceSoundMaxMs = 600;
+    static constexpr float kFaceSoundYaw   = 10.0f;
+    // Clips play this much faster or slower
+    static constexpr float kClipSpeedJitter = 0.15f;
 
-    if (m_curious.lookStep == 0) {
+    if (!m_curious.lookStarted) {
         const Vector delta = m_curious.targetPos - controlledEnt->origin;
 
-        // Standing on the spot: sweep around the direction the bot came in with
+        m_curious.lookStarted = true;
+        // Standing on the spot: look around the direction the bot came in with
         m_curious.lookBaseYaw =
             delta.lengthXYSquared() < Square(BOT_INVESTIGATE_MIN_AIM_DIST) ? controlledEnt->angles.y : delta.toYaw();
         m_curious.lookSide = BotRandomOneIn(2) ? 1.0f : -1.0f;
-        // Let the sweep finish even when the approach used up its time
+        m_curious.lookWantsClip =
+            g_bot_look_clips->integer && botManager.GetLookClips().CanPickClip(BotLookKind::Investigation);
+        m_curious.phaseUntil = m_curious.lookWantsClip ? level.inttime + kFaceSoundMaxMs : 0;
+        // Let the look-around finish even when the approach used up its time
         m_curious.time = level.inttime + kMaxDurationMs;
 
         if (g_bot_debug_state->integer) {
             gi.Printf("BOT %s: Investigation looking around\n", controlledEnt->client->pers.netname);
         }
+    }
+
+    if (m_curious.lookWantsClip) {
+        const Vector viewAngles(controlledEnt->client->ps.viewangles);
+
+        if (fabsf(AngleSubtract(viewAngles[YAW], m_curious.lookBaseYaw)) > kFaceSoundYaw
+            && level.inttime < m_curious.phaseUntil) {
+            intent.aimType   = BotAimDirective::SetAngles;
+            intent.aimAngles = Vector(0, m_curious.lookBaseYaw, 0);
+            intent.run       = false;
+            return true;
+        }
+
+        m_curious.lookWantsClip = false;
+        m_curious.phaseUntil    = 0;
+
+        const BotLookClip *clip = botManager.GetLookClips().PickClip(BotLookKind::Investigation);
+        BotLookFan         fan;
+        BuildLookFan(fan);
+
+        if (clip
+            && m_curious.lookClip.Start(
+                *clip,
+                level.inttime,
+                AngleNormalize180(viewAngles[PITCH]),
+                viewAngles[YAW],
+                fan,
+                BotRandomOneIn(2),
+                1.0f + BotCRandom() * kClipSpeedJitter
+            )) {
+            m_curious.time = level.inttime + m_curious.lookClip.Duration() + 100;
+
+            if (g_bot_debug_state->integer) {
+                gi.Printf(
+                    "BOT %s: Playing look-around clip from %s, %.1fs\n",
+                    controlledEnt->client->pers.netname,
+                    clip->source.c_str(),
+                    m_curious.lookClip.Duration() / 1000.0f
+                );
+            }
+        }
+    }
+
+    if (m_curious.lookClip.IsActive()) {
+        const std::optional<BotLookPoint> view = m_curious.lookClip.Sample(level.inttime);
+        if (!view) {
+            return false;
+        }
+
+        intent.aimType   = BotAimDirective::PlayAngles;
+        intent.aimAngles = Vector(view->pitch, AngleMod(view->yaw), 0);
+        intent.run       = false;
+        return true;
     }
 
     if (level.inttime >= m_curious.phaseUntil) {
@@ -1992,6 +2054,34 @@ bool BotController::AdvanceLookAround(BotCombatIntent& intent)
     intent.aimAngles = m_curious.lookAngles;
     intent.run       = false;
     return true;
+}
+
+// How far the view goes all around the bot, and where an enemy is most likely
+void BotController::BuildLookFan(BotLookFan& fan)
+{
+    const Vector eyes      = controlledEnt->EyePosition();
+    const Vector beliefPos = beliefMap.GetHighestBeliefPos(controlledEnt->origin);
+
+    fan.baseYaw = 0.0f;
+    for (int i = 0; i < BOT_LOOK_FAN_SIZE; i++) {
+        Vector forward;
+        AngleVectors(Vector(0, fan.YawOf(i), 0), forward, NULL, NULL);
+
+        const Vector  end = eyes + forward * 1024.0f;
+        const trace_t trace =
+            G_Trace(eyes, vec_zero, vec_zero, end, controlledEnt, MASK_SOLID, false, "BotController::BuildLookFan");
+
+        fan.distance[i] = trace.startsolid ? 0.0f : trace.fraction * 1024.0f;
+        fan.interest[i] = 0.0f;
+    }
+
+    if (beliefPos != vec_zero) {
+        const int index = fan.IndexOf((beliefPos - controlledEnt->origin).toYaw());
+
+        fan.interest[index]                                               = 1.0f;
+        fan.interest[(index + 1) % BOT_LOOK_FAN_SIZE]                     = 0.5f;
+        fan.interest[(index + BOT_LOOK_FAN_SIZE - 1) % BOT_LOOK_FAN_SIZE] = 0.5f;
+    }
 }
 
 // Added in OPM
@@ -2945,6 +3035,9 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
     case BotAimDirective::SetAngles:
         rotation.SetTargetAngles(command.aimAngles);
         break;
+    case BotAimDirective::PlayAngles:
+        rotation.ApplyAngles(m_botCmd, m_botEyes, command.aimAngles);
+        break;
     case BotAimDirective::None:
     default:
         break;
@@ -3055,7 +3148,9 @@ void BotController::UpdateBotStates(void)
         }
     } else {
         movement.MoveThink(m_botCmd);
-        rotation.TurnThink(m_botCmd, m_botEyes);
+        if (command.aimType != BotAimDirective::PlayAngles) {
+            rotation.TurnThink(m_botCmd, m_botEyes);
+        }
         RestoreStance();
         if (!ScriptControlsUse()) {
             CheckUse();
@@ -3707,6 +3802,12 @@ bool BotController::NoticeEvent(
         BeginInvestigation(vPos, approxPos, iType, fDistanceSquared, BOT_INVESTIGATE_TIME_MS);
         beliefMap.UpdateFromEvent(m_curious.targetPos, iType, fRangeFactor);
         return true;
+    }
+
+    // Added in OPM
+    //  Looking around after an investigation: the next look goes toward a farther sound
+    if (isNoticed && IsInvestigating() && m_curious.lookClip.IsActive()) {
+        m_curious.lookClip.Steer((approxPos - controlledEnt->origin).toYaw());
     }
 
     // Changed in OPM

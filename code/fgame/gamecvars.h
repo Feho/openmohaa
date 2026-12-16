@@ -363,6 +363,7 @@ extern cvar_t *g_bot_debug_tactical_spots;
 //  Sound investigation: how many bots may check out a sound, and from how far
 extern cvar_t *g_bot_investigate_max;
 extern cvar_t *g_bot_investigate_radius;
+extern cvar_t *g_bot_look_clips;
 
 // Added in OPM
 //  Recorded takes played by idle bots on patrol: how often, and how far the start may be
