@@ -9,6 +9,8 @@
 // Time before anybody plays a take again once it ended, and once something else cut it short
 static constexpr int BOT_PATROL_TAKE_REST_MS             = 60000;
 static constexpr int BOT_PATROL_TAKE_INTERRUPTED_REST_MS = 15000;
+// A take that travels less than this goes nowhere, such as a look-around on the spot: it is not a patrol
+static constexpr float BOT_PATROL_TAKE_MIN_TRAVEL = 256.0f;
 // Failures in a row that drop a take until the next map load
 static constexpr int BOT_PATROL_TAKE_MAX_FAILURES = 3;
 
@@ -47,6 +49,14 @@ void BotPatrolTakes::Refresh()
             continue;
         }
         entry.start = entry.take->samples.front().origin;
+
+        float travel = 0.0f;
+        for (size_t i = 1; i < entry.take->samples.size(); i++) {
+            travel += (entry.take->samples[i].origin - entry.take->samples[i - 1].origin).lengthXY();
+        }
+        if (travel < BOT_PATROL_TAKE_MIN_TRAVEL) {
+            continue;
+        }
 
         for (const Entry& old : previous) {
             if (!str::icmp(old.take->name, name)) {
