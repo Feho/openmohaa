@@ -56,6 +56,10 @@ static constexpr float BOT_SOUND_CLOSE_DIST = 1000.0f;
 static constexpr float BOT_SOUND_FOOTSTEP_DIST = 700.0f;
 // A sound this close to the one being investigated is treated as the same sound
 static constexpr float BOT_SOUND_SAME_DIST = 512.0f;
+// A closer sound within this of the one being checked is the same player moving: the bot follows it
+static constexpr float BOT_SOUND_FOLLOW_DIST = 1024.0f;
+// Elsewhere, a sound replaces the one being checked only when at most this fraction as far
+static constexpr float BOT_SOUND_SWITCH_FRACTION = 0.6f;
 // Horizontal hearing error: fraction of the distance, and its cap
 static constexpr float BOT_SOUND_ERROR_FRACTION = 0.12f;
 static constexpr float BOT_SOUND_ERROR_MAX      = 384.0f;
@@ -1711,7 +1715,7 @@ bool BotController::IsInvestigatingNear(const Vector& vPos, float radius) const
     return IsInvestigating() && Vector::DistanceSquared(m_curious.heardPos, vPos) <= Square(radius);
 }
 
-bool BotController::CanInvestigate(const Vector& vPos) const
+bool BotController::CanInvestigate(const Vector& vPos, int iType) const
 {
     if (controlledEnt->IsDead() || controlledEnt->IsSpectator() || controlledEnt->GetTeam() == TEAM_NONE
         || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
@@ -1740,8 +1744,20 @@ bool BotController::CanInvestigate(const Vector& vPos) const
 
         // Already curious about a closer sound? Don't switch target. This compares the heard positions
         // because the hearing error could otherwise make two sounds replace each other repeatedly.
-        if (Vector::DistanceSquared(vPos, controlledEnt->origin)
-            > Vector::DistanceSquared(m_curious.heardPos, controlledEnt->origin)) {
+        const float newDistSq     = Vector::DistanceSquared(vPos, controlledEnt->origin);
+        const float currentDistSq = Vector::DistanceSquared(m_curious.heardPos, controlledEnt->origin);
+        if (newDistSq > currentDistSq) {
+            return false;
+        }
+
+        // Changed in OPM
+        //  A sound near the current one is the same player moving, the bot follows it. Elsewhere, the bot
+        //  keeps going unless the new sound is much closer, or is a fight while it was following steps.
+        const bool sameSource = Vector::DistanceSquared(vPos, m_curious.heardPos) <= Square(BOT_SOUND_FOLLOW_DIST);
+        const bool fightOverSteps =
+            m_curious.stimulusType == AI_EVENT_FOOTSTEP
+            && (iType == AI_EVENT_WEAPON_FIRE || iType == AI_EVENT_EXPLOSION || iType == AI_EVENT_GRENADE);
+        if (!sameSource && !fightOverSteps && newDistSq > currentDistSq * Square(BOT_SOUND_SWITCH_FRACTION)) {
             return false;
         }
     }
@@ -3874,7 +3890,7 @@ bool BotController::NoticeEvent(
         StopSequence("heard something nearby");
     }
 
-    if (isNoticed && bMayInvestigate && CanInvestigate(vPos)) {
+    if (isNoticed && bMayInvestigate && CanInvestigate(vPos, iType)) {
         m_reaction.clearLook();
         BeginInvestigation(vPos, approxPos, iType, fDistanceSquared, BOT_INVESTIGATE_TIME_MS);
         beliefMap.UpdateFromEvent(m_curious.targetPos, iType, fRangeFactor);

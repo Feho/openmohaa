@@ -944,7 +944,7 @@ private:
     Vector      ProbeLOSPosition(const Vector& targetPos);
     bool        IsMovementScripted(void) const;
     bool        IsInvestigating(void) const;
-    bool        CanInvestigate(const Vector& vPos) const;
+    bool        CanInvestigate(const Vector& vPos, int iType) const;
     Vector      ApproximateSoundPos(const Vector& vPos, float distance);
     void        BeginInvestigation(
                const Vector& heardPos, const Vector& approxPos, int iType, float fDistanceSquared, int durationMs
