@@ -382,10 +382,15 @@ void BotSequenceCaller::Print(const char *fmt, ...) const
 //
 
 void BotSequencePlayback::Start(
-    std::shared_ptr<const BotSequence> sequence, bool live, const BotSequenceCaller& caller, Player *bot
+    std::shared_ptr<const BotSequence> sequence,
+    bool                               live,
+    const BotSequenceCaller&           caller,
+    Player                            *bot,
+    size_t                             startIndex
 )
 {
-    const float startDist = (sequence->samples.front().origin - bot->origin).length();
+    startIndex            = Q_min(startIndex, sequence->samples.size() - 1);
+    const float startDist = (sequence->samples[startIndex].origin - bot->origin).length();
 
     m_sequence = std::move(sequence);
     m_caller   = caller;
@@ -393,12 +398,23 @@ void BotSequencePlayback::Start(
     m_fidelity.reset();
 
     m_state               = State();
+    m_state.startIndex    = startIndex;
     m_state.phase         = BotSequencePhase::Approach;
     m_state.phaseStart    = level.inttime;
     m_state.bestStartDist = startDist;
     m_state.approachTimeout =
         level.inttime
         + Q_min(BOT_SEQ_APPROACH_BASE_MS + (int)(startDist * BOT_SEQ_APPROACH_MS_PER_UNIT), BOT_SEQ_APPROACH_MAX_MS);
+}
+
+const BotSequenceSample& BotSequencePlayback::StartSample() const
+{
+    return m_sequence->samples[m_state.startIndex];
+}
+
+float BotSequencePlayback::GetCursor() const
+{
+    return m_state.cursor;
 }
 
 void BotSequencePlayback::Stop()
@@ -453,7 +469,7 @@ BotSequenceResult BotSequencePlayback::Advance(Player *bot, bool moving, BotSequ
 BotSequenceResult
 BotSequencePlayback::AdvanceApproach(Player *bot, bool moving, BotSequenceFrame& frame, const char *& reason)
 {
-    const Vector start      = m_sequence->samples.front().origin;
+    const Vector start      = StartSample().origin;
     const Vector delta      = start - bot->origin;
     const float  dist       = delta.lengthXY();
     const bool   sameHeight = fabs(delta.z) <= BOT_SEQ_START_HEIGHT;
@@ -498,7 +514,7 @@ BotSequencePlayback::AdvanceApproach(Player *bot, bool moving, BotSequenceFrame&
 
 void BotSequencePlayback::BeginAlign(Player *bot)
 {
-    const BotSequenceSample& first = m_sequence->samples.front();
+    const BotSequenceSample& first = StartSample();
 
     m_state.phase       = BotSequencePhase::Align;
     m_state.phaseStart  = level.inttime;
@@ -513,7 +529,7 @@ void BotSequencePlayback::BeginAlign(Player *bot)
 
 BotSequenceResult BotSequencePlayback::AdvanceAlign(Player *bot, BotSequenceFrame& frame, const char *& reason)
 {
-    const BotSequenceSample& first   = m_sequence->samples.front();
+    const BotSequenceSample& first   = StartSample();
     const int                elapsed = level.inttime - m_state.phaseStart;
     Vector                   error   = first.origin - bot->origin;
 
@@ -549,9 +565,12 @@ BotSequenceResult BotSequencePlayback::AdvanceAlign(Player *bot, BotSequenceFram
 
 void BotSequencePlayback::BeginPlay(Player *bot)
 {
-    m_state.phase        = BotSequencePhase::Play;
-    m_state.phaseStart   = level.inttime;
-    m_state.correcting   = false;
+    m_state.phase          = BotSequencePhase::Play;
+    m_state.phaseStart     = level.inttime;
+    m_state.cursor         = (float)StartSample().time;
+    m_state.sampleIndex    = m_state.startIndex;
+    m_state.progressCursor = m_state.cursor;
+    m_state.correcting     = false;
     m_state.progressTime = level.inttime;
     m_state.lastOrigin   = bot->origin;
 }

@@ -66,6 +66,7 @@ void BotPatrolTakes::Refresh()
                 entry.timesCompleted   = old.timesCompleted;
                 entry.timesFailed      = old.timesFailed;
                 entry.timesInterrupted = old.timesInterrupted;
+                entry.timesResumed     = old.timesResumed;
                 entry.dropped          = old.dropped;
                 break;
             }
@@ -150,6 +151,15 @@ void BotPatrolTakes::Release(int entnum, BotPatrolTakeOutcome outcome)
     }
 }
 
+void BotPatrolTakes::NoteResumed(int entnum)
+{
+    for (Entry& entry : m_entries) {
+        if (entry.occupantEntNum == entnum) {
+            entry.timesResumed++;
+        }
+    }
+}
+
 void BotPatrolTakes::PrintStatus(const BotSequenceCaller& caller)
 {
     Refresh();
@@ -182,12 +192,13 @@ void BotPatrolTakes::PrintStatus(const BotSequenceCaller& caller)
         }
 
         caller.Print(
-            "  %s: %s, completed %d, failed %d, interrupted %d",
+            "  %s: %s, completed %d, failed %d, interrupted %d, resumed %d",
             entry.take->name.c_str(),
             state.c_str(),
             entry.timesCompleted,
             entry.timesFailed,
-            entry.timesInterrupted
+            entry.timesInterrupted,
+            entry.timesResumed
         );
     }
 }

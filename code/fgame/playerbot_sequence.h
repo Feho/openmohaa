@@ -130,7 +130,15 @@ struct BotSequenceFidelity {
 class BotSequencePlayback
 {
 public:
-    void Start(std::shared_ptr<const BotSequence> sequence, bool live, const BotSequenceCaller& caller, Player *bot);
+    // startIndex: sample to begin at, for a bot that rejoins a take it had to leave
+    void Start(
+        std::shared_ptr<const BotSequence> sequence,
+        bool                               live,
+        const BotSequenceCaller&           caller,
+        Player                            *bot,
+        size_t                             startIndex = 0
+    );
+    float GetCursor() const; // Position in the recording, in milliseconds
     void Stop();
 
     /**
@@ -159,9 +167,12 @@ private:
     Vector            TurnToward(Player *bot, const Vector& angles) const;
 
 private:
+    const BotSequenceSample& StartSample() const;
+
     struct State {
         BotSequencePhase phase      = BotSequencePhase::Inactive;
         int              phaseStart = 0; // level.inttime
+        size_t           startIndex = 0; // Sample the playback begins at
         // Approach
         int   approachTimeout = 0;
         int   nextPathTime    = 0;

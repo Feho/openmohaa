@@ -675,6 +675,14 @@ struct BotStanceState {
 struct BotPatrolTakeState {
     bool playing        = false; // The current sequence is a patrol take, claimed in BotPatrolTakes
     int  nextChoiceTime = 0;     // Next time a new patrol destination may be a take
+    // Added in OPM
+    //  The take being played, and where it was left when a fight interrupted it. It stays claimed until the
+    //  bot rejoins it or gives up.
+    std::shared_ptr<const BotSequence> take;
+    bool                               resumePending = false;
+    float                              resumeCursor  = 0.0f; // Milliseconds into the take
+    int                                resumeUntil   = 0;
+    int                                nextResumeTry = 0;
 
     void reset()
     {
@@ -980,6 +988,9 @@ private:
     BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
     void        EndSequence(BotSequenceResult result, const char *reason, bool interrupted);
     bool        TryStartPatrolTake(const Vector& beliefPos);
+    void                          InterruptPatrolTake(const char *reason);
+    bool                          TryResumePatrolTake();
+    void                          AbandonPatrolTakeResume(const char *reason);
     void        RestoreStance(void);
     float       BotRandom(void);
     float       BotRandom(float n);
@@ -1048,7 +1059,11 @@ public:
      * @param error Why it cannot be played.
      */
     bool PlaySequence(
-        std::shared_ptr<const BotSequence> sequence, bool live, const BotSequenceCaller& caller, str& error
+        std::shared_ptr<const BotSequence> sequence,
+        bool                               live,
+        const BotSequenceCaller&           caller,
+        str&                               error,
+        size_t                             startIndex = 0
     );
     void StopSequence(const char *reason);
     bool IsPlayingSequence(void) const;

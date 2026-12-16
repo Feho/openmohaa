@@ -320,6 +320,7 @@ cvar_t *g_bot_investigate_radius;
 cvar_t *g_bot_look_clips;
 cvar_t *g_bot_run_gaze;
 cvar_t *g_bot_patrol_take_chance;
+cvar_t *g_bot_patrol_take_resume;
 cvar_t *g_bot_patrol_take_distance;
 cvar_t *g_bot_profile_override;
 
@@ -769,6 +770,8 @@ void CVAR_Init(void)
     // 1: running bots look aside like players do, 0: the older glances at points of interest
     g_bot_run_gaze               = gi.Cvar_Get("g_bot_run_gaze", "1", 0);
     g_bot_patrol_take_chance     = gi.Cvar_Get("g_bot_patrol_take_chance", "0.33", 0);
+    // 1: a bot rejoins its patrol take after a short fight nearby, 0: the take ends with the fight
+    g_bot_patrol_take_resume     = gi.Cvar_Get("g_bot_patrol_take_resume", "1", 0);
     g_bot_patrol_take_distance   = gi.Cvar_Get("g_bot_patrol_take_distance", "1536", 0);
     g_bot_profile_override       = gi.Cvar_Get("g_bot_profile_override", "", 0);
 

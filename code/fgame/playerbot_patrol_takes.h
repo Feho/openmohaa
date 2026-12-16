@@ -35,6 +35,8 @@ public:
 
     void Claim(int index, int entnum);
     void Release(int entnum, BotPatrolTakeOutcome outcome);
+    // The bot holding a take rejoined it after a fight
+    void NoteResumed(int entnum);
 
     void PrintStatus(const BotSequenceCaller& caller);
 
@@ -48,6 +50,7 @@ private:
         int                                timesCompleted   = 0;
         int                                timesFailed      = 0;
         int                                timesInterrupted = 0;
+        int                                timesResumed     = 0;
         bool                               dropped          = false;
     };
 

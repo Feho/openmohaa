@@ -369,6 +369,7 @@ extern cvar_t *g_bot_run_gaze;
 // Added in OPM
 //  Recorded takes played by idle bots on patrol: how often, and how far the start may be
 extern cvar_t *g_bot_patrol_take_chance;
+extern cvar_t *g_bot_patrol_take_resume;
 extern cvar_t *g_bot_patrol_take_distance;
 
 // Added in OPM
