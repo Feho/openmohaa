@@ -2,6 +2,7 @@
 
 #include "playerbot_sequence.h"
 #include "playerbot.h"
+#include "playerbot_take_generator.h"
 #include "doors.h"
 #include "gamecvars.h"
 #include "g_bot.h"
@@ -42,6 +43,11 @@ static constexpr size_t BOT_SEQ_MAX_SAMPLES = 8192;
 static constexpr long   BOT_SEQ_MAX_FILE    = 1024 * 1024;
 static constexpr int    BOT_SEQ_AUTO_NAMES  = 999;
 static constexpr float  BOT_SEQ_MAX_COORD   = MAX_MAP_BOUNDS * 2;
+
+// Takes made by botseq generate. They are not spliced again.
+static constexpr const char *BOT_SEQ_GENERATED_PREFIX = "gen_";
+static constexpr int         BOT_SEQ_GENERATE_DEFAULT = 10;
+static constexpr int         BOT_SEQ_GENERATE_MAX     = 100;
 
 // A stance seen for less time than this is part of a jump or a landing, not a choice of the player
 static constexpr int BOT_SEQ_STANCE_MIN_MS = 120;
@@ -1212,12 +1218,12 @@ bool BotSequenceManager::FindSequenceFile(const char *name, str& foundName) cons
     return false;
 }
 
-str BotSequenceManager::GetAutoName() const
+str BotSequenceManager::GetAutoName(const char *prefix) const
 {
     const std::vector<str> existing = ListSequences();
 
     for (int i = 1; i <= BOT_SEQ_AUTO_NAMES; i++) {
-        const str  name   = va("take_%03d", i);
+        const str  name   = va("%s%03d", prefix, i);
         const auto isName = [&name](const str& other)
         {
             return !str::icmp(other, name);
@@ -1251,6 +1257,11 @@ bool BotSequenceManager::SaveSequence(const BotSequence& sequence, str& path) co
 int BotSequenceManager::GetRevision() const
 {
     return m_revision;
+}
+
+bool BotSequenceManager::IsGeneratedName(const char *name)
+{
+    return !Q_stricmpn(name, BOT_SEQ_GENERATED_PREFIX, strlen(BOT_SEQ_GENERATED_PREFIX));
 }
 
 // Read and check a take file, whatever map it was recorded on
@@ -1627,6 +1638,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
         CommandPatrol(caller);
     } else if (!Q_stricmp(command, "lookclips")) {
         CommandLookClips(caller);
+    } else if (!Q_stricmp(command, "generate")) {
+        CommandGenerate(caller);
     } else {
         caller.Print(
             "usage:\n"
@@ -1636,7 +1649,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
             "  botseq play <name|last> [bot] [live]\n"
             "  botseq stop [bot]\n"
             "  botseq patrol: takes that bots play on their own, and how they fared\n"
-            "  botseq lookclips [reset]: look-around clips cut from the takes, compared with how bots look around"
+            "  botseq lookclips [reset]: look-around clips cut from the takes, compared with how bots look around\n"
+            "  botseq generate [count] [seed]: splice the takes of this map into new ones, saved as gen_NNN"
         );
     }
 }
@@ -1917,4 +1931,74 @@ void BotSequenceManager::CommandLookClips(const BotSequenceCaller& caller) const
     }
 
     lookClips.PrintReport(caller);
+}
+
+void BotSequenceManager::CommandGenerate(const BotSequenceCaller& caller)
+{
+    const int count = gi.Argc() > 2 ? atoi(gi.Argv(2)) : BOT_SEQ_GENERATE_DEFAULT;
+    const int seed  = gi.Argc() > 3 ? atoi(gi.Argv(3)) : (int)(level.svsTime ^ rand());
+
+    if (count < 1 || count > BOT_SEQ_GENERATE_MAX) {
+        caller.Print("usage: botseq generate [count 1-%d] [seed]", BOT_SEQ_GENERATE_MAX);
+        return;
+    }
+
+    // Generated takes are only kept apart from, so that splices are always made of recorded moves
+    std::vector<std::shared_ptr<const BotSequence>> sources;
+    std::vector<std::shared_ptr<const BotSequence>> generated;
+
+    for (const str& name : ListSequences()) {
+        str        error;
+        const auto take = LoadSequence(name, error);
+
+        if (!take) {
+            caller.Print("'%s' is left out: %s", name.c_str(), error.c_str());
+            continue;
+        }
+
+        if (IsGeneratedName(name)) {
+            generated.push_back(take);
+        } else {
+            sources.push_back(take);
+        }
+    }
+
+    if (sources.size() < 2) {
+        caller.Print("at least 2 recorded takes of this map are needed, there are %d", (int)sources.size());
+        return;
+    }
+
+    BotTakeGenerator generator(sources, generated, (unsigned int)seed);
+    caller.Print(
+        "splicing %d recorded takes (%d places to switch), seed %d",
+        (int)sources.size(),
+        (int)generator.CountLinks(),
+        seed
+    );
+
+    int made = 0;
+    for (; made < count; made++) {
+        BotSequence take;
+        str         description;
+        str         path;
+
+        if (!generator.Generate(take, description)) {
+            break;
+        }
+
+        take.name = GetAutoName(BOT_SEQ_GENERATED_PREFIX);
+        if (!take.name.length() || !SaveSequence(take, path)) {
+            caller.Print("could not save a generated take");
+            break;
+        }
+
+        m_revision++;
+        caller.Print("saved '%s': %.1f s, from %s", take.name.c_str(), take.Duration() / 1000.0f, description.c_str());
+    }
+
+    if (made < count) {
+        caller.Print(
+            "made %d of %d: the takes do not cross enough for more, record some that cross the others", made, count
+        );
+    }
 }

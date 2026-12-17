@@ -675,7 +675,10 @@ void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<st
 
     if (files) {
         for (int i = 0; i < numFiles; i++) {
-            paths.push_back(directory + "/" + files[i]);
+            // Generated takes repeat stretches of the recorded ones
+            if (!BotSequenceManager::IsGeneratedName(files[i])) {
+                paths.push_back(directory + "/" + files[i]);
+            }
         }
         gi.FS_FreeFileList(files);
     }

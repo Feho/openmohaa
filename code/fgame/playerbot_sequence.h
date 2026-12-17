@@ -225,6 +225,8 @@ public:
     std::vector<str>                   ListSequences() const;
     // Changes each time a take is saved
     int GetRevision() const;
+    // Made by botseq generate out of recorded takes
+    static bool IsGeneratedName(const char *name);
 
 private:
     struct Recording {
@@ -246,6 +248,7 @@ private:
     void CommandStop(const BotSequenceCaller& caller) const;
     void CommandPatrol(const BotSequenceCaller& caller) const;
     void CommandLookClips(const BotSequenceCaller& caller) const;
+    void CommandGenerate(const BotSequenceCaller& caller);
 
     Player *FindRecordTarget(const BotSequenceCaller& caller, int argnum, bool allowRunning) const;
     int     FindRecording(const Player *player) const;
@@ -256,7 +259,7 @@ private:
     static void TrimIdle(BotSequence& sequence);
 
     bool             FindSequenceFile(const char *name, str& foundName) const;
-    str              GetAutoName() const;
+    str              GetAutoName(const char *prefix = "take_") const;
     bool             SaveSequence(const BotSequence& sequence, str& path) const;
 
 private:
