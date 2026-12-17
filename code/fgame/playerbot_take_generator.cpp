@@ -47,8 +47,8 @@ static constexpr int BOT_TAKEGEN_WALKS_PER_TAKE = 200;
 // What blocks a bot, without the players that happen to stand there now
 static constexpr int BOT_TAKEGEN_TRACE_MASK = (MASK_PLAYERSOLID | CONTENTS_BOTCLIP) & ~CONTENTS_BODY;
 
-// Digital keys: a direction counts once it is this much of the key's axis
-static constexpr float BOT_TAKEGEN_KEY_SHARE = 0.38f;
+// Time between pressing jump and taking off, as BotSequence::Prepare() looks for it
+static constexpr int BOT_TAKEGEN_JUMP_MS = 400;
 
 static float Smoothstep(float s)
 {
@@ -124,6 +124,25 @@ bool BotTakeGenerator::IsStill(const Source& source, int sample) const
     return true;
 }
 
+bool BotTakeGenerator::IsPauseEnd(const Source& source, int sample) const
+{
+    return source.still[sample] && sample + 1 < (int)source.still.size() && !source.still[sample + 1];
+}
+
+bool BotTakeGenerator::IsJumpPending(const Source& source, int sample) const
+{
+    // A jump pressed before a cut and taken off after it would lose its key
+    const std::vector<BotSequenceSample>& samples = source.take->samples;
+
+    for (int k = sample; k >= 0 && samples[sample].time - samples[k].time <= BOT_TAKEGEN_JUMP_MS; k--) {
+        if (samples[k].upmove > 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 int BotTakeGenerator::RemainingMs(const Point& point) const
 {
     const BotSequence& take = *m_sources[point.take].take;
@@ -150,12 +169,15 @@ void BotTakeGenerator::FindLinks()
         const int                count  = (int)source.take->samples.size();
 
         return i > 2 && i < count - 3 && sample.onGround && sample.stance == BotSequenceStance::Stand
-            && source.velocity[i].lengthSquared() > Square(BOT_TAKEGEN_MIN_SPEED);
+            && source.velocity[i].lengthSquared() > Square(BOT_TAKEGEN_MIN_SPEED) && !IsJumpPending(source, i);
     };
-    const auto canStand = [](const Source& source, int i)
+    // Only the last still sample of a pause, where the player moves on: a long pause at the same spot
+    // gives one place to switch, not one per sample
+    const auto canStand = [this](const Source& source, int i)
     {
         const BotSequenceSample& sample = source.take->samples[i];
-        return source.still[i] && sample.onGround && sample.stance == BotSequenceStance::Stand;
+        return IsPauseEnd(source, i) && sample.onGround && sample.stance == BotSequenceStance::Stand
+            && !IsJumpPending(source, i);
     };
 
     for (int t = 0; t < (int)m_sources.size(); t++) {
@@ -288,7 +310,7 @@ bool BotTakeGenerator::Walk(std::vector<Piece>& pieces)
     {
         const Source& source = m_sources[take];
         for (int i = 1; i < (int)source.still.size(); i++) {
-            if (source.still[i] && !source.still[i - 1] && RemainingMs({take, i}) >= BOT_TAKEGEN_MIN_PIECE_MS) {
+            if (IsPauseEnd(source, i) && RemainingMs({take, i}) >= BOT_TAKEGEN_MIN_PIECE_MS) {
                 starts.push_back(i);
             }
         }
@@ -437,13 +459,11 @@ void BotTakeGenerator::TurnKeys(BotSequenceSample& sample, float degrees)
     const float l   = forward * sinf(rad) + left * cosf(rad);
     const float len = sqrtf(f * f + l * l);
 
-    const auto key = [size, len](float v)
-    {
-        return fabs(v) < BOT_TAKEGEN_KEY_SHARE * len ? 0 : (int)(v > 0 ? size : -size);
-    };
+    // Scaled so that the larger key is as pressed as before, which keeps the direction
+    const float scale = size / Q_max(fabs(f), fabs(l));
 
-    sample.forwardmove = key(f);
-    sample.rightmove   = -key(l);
+    sample.forwardmove = Q_clamp_int(lroundf(f * scale), -127, 127);
+    sample.rightmove   = Q_clamp_int(lroundf(-l * scale), -127, 127);
 }
 
 BotTakeGenerator::Outline BotTakeGenerator::MakeOutline(const BotSequence& take)
@@ -525,7 +545,7 @@ bool BotTakeGenerator::IsNew(const BotSequence& take, Outline& outline) const
     return true;
 }
 
-bool BotTakeGenerator::Generate(BotSequence& take, str& description)
+bool BotTakeGenerator::Generate(BotSequence& take, size_t maxSamples, int maxMs, str& description)
 {
     std::vector<Piece> pieces;
 
@@ -548,7 +568,9 @@ bool BotTakeGenerator::Generate(BotSequence& take, str& description)
         }
 
         Outline outline;
-        if (!Build(pieces, take) || TravelXY(take) < BOT_TAKEGEN_MIN_TRAVEL || !IsNew(take, outline)) {
+        if (!Build(pieces, take) || take.samples.size() > maxSamples || take.Duration() > maxMs
+            || take.Duration() < BOT_TAKEGEN_SHORTEST_MS || TravelXY(take) < BOT_TAKEGEN_MIN_TRAVEL
+            || !IsNew(take, outline)) {
             continue;
         }
 

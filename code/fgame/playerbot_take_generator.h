@@ -30,8 +30,9 @@ public:
     size_t CountLinks() const;
 
     // Fills take with a new take that is not too close to the sources, the others, or the takes made
-    // before. description tells which pieces it is made of. False when no new take was found.
-    bool Generate(BotSequence& take, str& description);
+    // before, and within the limits of a take file. description tells which pieces it is made of.
+    // False when no new take was found.
+    bool Generate(BotSequence& take, size_t maxSamples, int maxMs, str& description);
 
 private:
     struct Point {
@@ -57,6 +58,8 @@ private:
 
     void FindLinks();
     bool IsStill(const Source& source, int sample) const;
+    bool IsPauseEnd(const Source& source, int sample) const;
+    bool IsJumpPending(const Source& source, int sample) const;
     int  RemainingMs(const Point& point) const;
 
     bool Walk(std::vector<Piece>& pieces);

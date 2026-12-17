@@ -2007,14 +2007,8 @@ void BotSequenceManager::CommandGenerate(const BotSequenceCaller& caller)
         str         description;
         str         path;
 
-        if (!generator.Generate(take, description)) {
+        if (!generator.Generate(take, BOT_SEQ_MAX_SAMPLES, BOT_SEQ_MAX_MS, description)) {
             break;
-        }
-
-        // Sources recorded at a high frame rate could add up to more than a take file may hold
-        if (take.samples.size() > BOT_SEQ_MAX_SAMPLES || take.Duration() > BOT_SEQ_MAX_MS) {
-            made--;
-            continue;
         }
 
         take.name = GetAutoName(BOT_SEQ_GENERATED_PREFIX);
