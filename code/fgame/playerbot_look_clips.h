@@ -194,11 +194,12 @@ public:
     void ResetBotStats();
 
     static void CutClips(const BotSequence& take, const str& source, std::vector<BotLookClip>& clips);
+    // The recorded take files of every map, generated ones left out
+    static void ListTakeFiles(const str& directory, int depth, std::vector<str>& paths);
 
 private:
     void Refresh();
     void EligibleClips(BotLookKind kind, std::vector<size_t>& eligible) const;
-    void ListTakeFiles(const str& directory, int depth, std::vector<str>& paths) const;
 
 private:
     std::vector<BotLookClip>                             m_clips;

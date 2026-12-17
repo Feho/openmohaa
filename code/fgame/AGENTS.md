@@ -17,6 +17,7 @@ The active bot system lives primarily in:
 - `playerbot_patrol_takes.h` / `playerbot_patrol_takes.cpp`: `BotPatrolTakes` — the takes of the current map that idle bots play on their own (`g_bot_patrol_take_chance`, `g_bot_patrol_take_distance`), with occupancy, rest time and failure drops.
 - `playerbot_look_clips.h` / `playerbot_look_clips.cpp`: `BotLookClips` — look-around clips cut from the takes of every map (bot stands still, turns through 45° or more), and the turn/hold measures that compare bot look-arounds with them (`botseq lookclips`).
 - `playerbot_take_generator.h` / `playerbot_take_generator.cpp`: `BotTakeGenerator` — new takes spliced from the recorded takes of a map where their tracks meet (`botseq generate`), saved as `gen_NNN`. Generated takes are never spliced again and give no look-around clips.
+- `playerbot_take_synth.h` / `playerbot_take_synth.cpp`: `BotTakeStyle` — takes on routes that bots walk on patrol, with timing, pauses, view, lean and stance copied in 3 s pieces from the recorded takes of every map (`botseq synthesize`), saved as `syn_NNN`. The route recording itself lives in `BotSequenceManager`.
 - `playerbot_master.cpp`: controller manager ownership and ticking.
 - `g_bot.cpp` / `g_bot.h`: bot creation, restoration, removal, and game-facing glue.
 

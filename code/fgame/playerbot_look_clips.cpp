@@ -668,7 +668,7 @@ void BotLookClips::AddBotLookAround(BotLookKind kind, const std::vector<BotLookP
     m_bots[(size_t)kind].Add(BotLookMotion::Analyze(points));
 }
 
-void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<str>& paths) const
+void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<str>& paths)
 {
     int    numFiles = 0;
     char **files    = gi.FS_ListFiles(directory, ".seq", qfalse, &numFiles);

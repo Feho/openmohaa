@@ -6,6 +6,7 @@
 #include "player.h"
 
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -205,6 +206,8 @@ private:
     bool                               m_live = false;
 };
 
+class BotTakeStyle;
+
 /**
  * @brief Records players, stores the takes as files and handles the botseq command.
  */
@@ -225,7 +228,7 @@ public:
     std::vector<str>                   ListSequences() const;
     // Changes each time a take is saved
     int GetRevision() const;
-    // Made by botseq generate out of recorded takes
+    // Made by botseq generate or botseq synthesize, not recorded
     static bool IsGeneratedName(const char *name);
 
 private:
@@ -249,6 +252,7 @@ private:
     void CommandPatrol(const BotSequenceCaller& caller) const;
     void CommandLookClips(const BotSequenceCaller& caller) const;
     void CommandGenerate(const BotSequenceCaller& caller);
+    void CommandSynthesize(const BotSequenceCaller& caller);
 
     Player *FindRecordTarget(const BotSequenceCaller& caller, int argnum, bool allowRunning) const;
     int     FindRecording(const Player *player) const;
@@ -257,6 +261,19 @@ private:
     bool    AddSample(Recording& recording, const char *& cancelReason);
 
     static void TrimIdle(BotSequence& sequence);
+
+    // A route walked by a bot on patrol, for botseq synthesize
+    struct Route {
+        SafePtr<Player>     bot;
+        str                 team;
+        str                 weapon;
+        std::vector<Vector> points;
+        int                 startTime = 0;
+    };
+
+    void AdvanceSynthesis();
+    void FinishRoute(const Route& route);
+    void StopSynthesis();
 
     bool             FindSequenceFile(const char *name, str& foundName) const;
     str              GetAutoName(const char *prefix = "take_") const;
@@ -267,4 +284,11 @@ private:
     str                    m_lastName;
     str                    m_lastMap;
     int                    m_revision = 0;
+
+    // botseq synthesize
+    std::vector<Route>            m_routes;
+    std::shared_ptr<BotTakeStyle> m_style;
+    BotSequenceCaller             m_synthCaller;
+    std::mt19937                  m_synthRandom;
+    int                           m_synthLeft = 0;
 };

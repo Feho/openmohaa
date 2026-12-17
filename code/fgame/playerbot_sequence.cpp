@@ -3,6 +3,8 @@
 #include "playerbot_sequence.h"
 #include "playerbot.h"
 #include "playerbot_take_generator.h"
+#include "playerbot_take_synth.h"
+#include "playerbot_look_clips.h"
 #include "doors.h"
 #include "gamecvars.h"
 #include "g_bot.h"
@@ -46,6 +48,12 @@ static constexpr float  BOT_SEQ_MAX_COORD   = MAX_MAP_BOUNDS * 2;
 
 // Takes made by botseq generate. They are not spliced again.
 static constexpr const char *BOT_SEQ_GENERATED_PREFIX = "gen_";
+// Takes made by botseq synthesize on routes walked by bots
+static constexpr const char *BOT_SEQ_SYNTH_PREFIX = "syn_";
+// A route ends after this time or when the bot stops walking on its own, and is kept from this length
+static constexpr int   BOT_SEQ_ROUTE_MS       = 40000;
+static constexpr float BOT_SEQ_ROUTE_MIN      = 768.0f;
+static constexpr float BOT_SEQ_ROUTE_STEP     = 4.0f;
 static constexpr int         BOT_SEQ_GENERATE_DEFAULT = 10;
 static constexpr int         BOT_SEQ_GENERATE_MAX     = 100;
 
@@ -1261,7 +1269,8 @@ int BotSequenceManager::GetRevision() const
 
 bool BotSequenceManager::IsGeneratedName(const char *name)
 {
-    return !Q_stricmpn(name, BOT_SEQ_GENERATED_PREFIX, strlen(BOT_SEQ_GENERATED_PREFIX));
+    return !Q_stricmpn(name, BOT_SEQ_GENERATED_PREFIX, strlen(BOT_SEQ_GENERATED_PREFIX))
+        || !Q_stricmpn(name, BOT_SEQ_SYNTH_PREFIX, strlen(BOT_SEQ_SYNTH_PREFIX));
 }
 
 // Read and check a take file, whatever map it was recorded on
@@ -1384,6 +1393,8 @@ void BotSequenceManager::Cleanup()
     while (!m_recordings.empty()) {
         CancelRecording(0, "the map is ending");
     }
+
+    StopSynthesis();
 }
 
 void BotSequenceManager::NoticeUsercmd(const Player *player, const usercmd_t& cmd)
@@ -1414,6 +1425,8 @@ void BotSequenceManager::Frame()
             FinishRecording(i, "time limit reached, ");
         }
     }
+
+    AdvanceSynthesis();
 }
 
 bool BotSequenceManager::AddSample(Recording& recording, const char *& cancelReason)
@@ -1640,6 +1653,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
         CommandLookClips(caller);
     } else if (!Q_stricmp(command, "generate")) {
         CommandGenerate(caller);
+    } else if (!Q_stricmp(command, "synthesize")) {
+        CommandSynthesize(caller);
     } else {
         caller.Print(
             "usage:\n"
@@ -1650,7 +1665,9 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
             "  botseq stop [bot]\n"
             "  botseq patrol: takes that bots play on their own, and how they fared\n"
             "  botseq lookclips [reset]: look-around clips cut from the takes, compared with how bots look around\n"
-            "  botseq generate [count] [seed]: splice the takes of this map into new ones, saved as gen_NNN"
+            "  botseq generate [count] [seed]: splice the takes of this map into new ones, saved as gen_NNN\n"
+            "  botseq synthesize [count] [seed] | stop: takes on the routes bots walk, moving like the recorded\n"
+            "    players of every map, saved as syn_NNN"
         );
     }
 }
@@ -1729,7 +1746,11 @@ void BotSequenceManager::CommandRecord(const BotSequenceCaller& caller)
         return;
     } else if (IsGeneratedName(name)) {
         // Takes with this prefix are treated as generated ones
-        caller.Print("names starting with '%s' are kept for botseq generate", BOT_SEQ_GENERATED_PREFIX);
+        caller.Print(
+            "names starting with '%s' or '%s' are kept for generated takes",
+            BOT_SEQ_GENERATED_PREFIX,
+            BOT_SEQ_SYNTH_PREFIX
+        );
         return;
     } else if (FindSequenceFile(name, existing)
                || std::any_of(
@@ -2010,5 +2031,182 @@ void BotSequenceManager::CommandGenerate(const BotSequenceCaller& caller)
         caller.Print(
             "made %d of %d: the takes do not cross enough for more, record some that cross the others", made, count
         );
+    }
+}
+
+void BotSequenceManager::CommandSynthesize(const BotSequenceCaller& caller)
+{
+    if (gi.Argc() > 2 && !Q_stricmp(gi.Argv(2), "stop")) {
+        if (!m_synthLeft) {
+            caller.Print("no takes are being synthesized");
+            return;
+        }
+        StopSynthesis();
+        caller.Print("synthesis stopped");
+        return;
+    }
+
+    const int count = gi.Argc() > 2 ? atoi(gi.Argv(2)) : BOT_SEQ_GENERATE_DEFAULT;
+    const int seed  = gi.Argc() > 3 ? atoi(gi.Argv(3)) : (int)(level.svsTime ^ rand());
+
+    if (count < 1 || count > BOT_SEQ_GENERATE_MAX) {
+        caller.Print("usage: botseq synthesize [count 1-%d] [seed] | stop", BOT_SEQ_GENERATE_MAX);
+        return;
+    }
+
+    // The style comes from the recorded takes of every map
+    std::vector<str>                                paths;
+    std::vector<std::shared_ptr<const BotSequence>> takes;
+
+    BotLookClips::ListTakeFiles("bots/sequences", 0, paths);
+    for (const str& path : paths) {
+        str        error;
+        const auto take = LoadSequenceFile(path, error);
+
+        if (take) {
+            takes.push_back(take);
+        }
+    }
+
+    auto style = std::make_shared<BotTakeStyle>();
+    style->Build(takes);
+    if (!style->NumPieces()) {
+        caller.Print("no recorded take to learn from: record a few takes, on any map");
+        return;
+    }
+
+    StopSynthesis();
+    m_style       = style;
+    m_synthCaller = caller;
+    m_synthRandom.seed((unsigned int)seed);
+    m_synthLeft = count;
+
+    caller.Print(
+        "%d takes to synthesize, moving like %d recorded takes (%d pieces), seed %d. The routes are walked by "
+        "the bots on patrol: add bots if there are none, each take comes when a route ends",
+        count,
+        (int)takes.size(),
+        (int)style->NumPieces(),
+        seed
+    );
+}
+
+void BotSequenceManager::StopSynthesis()
+{
+    m_routes.clear();
+    m_style.reset();
+    m_synthLeft = 0;
+}
+
+void BotSequenceManager::AdvanceSynthesis()
+{
+    if (m_synthLeft <= 0) {
+        return;
+    }
+
+    BotControllerManager&             controllerManager = botManager.getControllerManager();
+    const Container<BotController *>& controllers       = controllerManager.getControllers();
+
+    // A route per bot walking on its own
+    for (int i = 1; i <= controllers.NumObjects(); i++) {
+        BotController *controller = controllers.ObjectAt(i);
+        Player        *bot        = controller->getControlledEntity();
+
+        if (!bot || GetRecordObstacle(bot) || !IsOnGround(bot) || !controller->IsWalkingOnPatrol()) {
+            continue;
+        }
+
+        const bool busy =
+            std::any_of(m_routes.begin(), m_routes.end(), [bot](const Route& route) { return route.bot == bot; });
+        if (busy) {
+            continue;
+        }
+
+        Weapon *weapon = bot->GetActiveWeapon(WEAPON_MAIN);
+        Route   route;
+
+        route.bot       = bot;
+        route.team      = bot->GetTeam() == TEAM_AXIS ? "axis" : bot->GetTeam() == TEAM_ALLIES ? "allies" : "ffa";
+        route.weapon    = weapon ? weapon->getName() : str("none");
+        route.startTime = level.inttime;
+        route.points.push_back(bot->origin);
+        m_routes.push_back(std::move(route));
+    }
+
+    for (int i = (int)m_routes.size() - 1; i >= 0 && m_synthLeft > 0; i--) {
+        Route&         route      = m_routes[i];
+        Player        *bot        = route.bot;
+        BotController *controller = bot ? controllerManager.findController(bot) : nullptr;
+
+        // The route ends where the bot stops walking on its own: dead, fighting, in the air...
+        const bool walking =
+            controller && !GetRecordObstacle(bot) && IsOnGround(bot) && controller->IsWalkingOnPatrol();
+
+        if (walking) {
+            const Vector delta = bot->origin - route.points.back();
+
+            if (delta.lengthXY() >= BOT_SEQ_ROUTE_STEP || fabs(delta.z) >= BOT_SEQ_ROUTE_STEP) {
+                if (delta.lengthXY() > BOT_SEQ_TELEPORT_MARGIN) {
+                    // Respawned or teleported
+                    m_routes.erase(m_routes.begin() + i);
+                    continue;
+                }
+                route.points.push_back(bot->origin);
+            }
+
+            if (level.inttime - route.startTime < BOT_SEQ_ROUTE_MS) {
+                continue;
+            }
+        }
+
+        const Route done = std::move(route);
+        m_routes.erase(m_routes.begin() + i);
+        FinishRoute(done);
+    }
+}
+
+void BotSequenceManager::FinishRoute(const Route& route)
+{
+    float length = 0.0f;
+    for (size_t i = 1; i < route.points.size(); i++) {
+        length += (route.points[i] - route.points[i - 1]).lengthXY();
+    }
+
+    if (length < BOT_SEQ_ROUTE_MIN || !m_style) {
+        return;
+    }
+
+    BotSequence take;
+    str         path;
+
+    if (!m_style->Synthesize(route.points, m_synthRandom, take) || take.samples.size() > BOT_SEQ_MAX_SAMPLES) {
+        return;
+    }
+
+    take.name     = GetAutoName(BOT_SEQ_SYNTH_PREFIX);
+    take.map      = GetSequenceMap();
+    take.team     = route.team;
+    take.weapon   = route.weapon;
+    take.interval = Q_max(1, level.intframetime);
+
+    if (!take.name.length() || !SaveSequence(take, path)) {
+        m_synthCaller.Print("could not save a synthesized take");
+        StopSynthesis();
+        return;
+    }
+
+    m_revision++;
+    m_synthLeft--;
+    m_synthCaller.Print(
+        "saved '%s': %.1f s on a route of %.0f units, %d left",
+        take.name.c_str(),
+        take.Duration() / 1000.0f,
+        length,
+        m_synthLeft
+    );
+
+    if (!m_synthLeft) {
+        StopSynthesis();
+        m_synthCaller.Print("synthesis done");
     }
 }
