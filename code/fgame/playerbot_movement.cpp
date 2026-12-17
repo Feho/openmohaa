@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 // playerbot_movement.cpp: Manages bot movements
 
+#include "playerbot_combat_clips.h"
 #include "playerbot.h"
 #include "debuglines.h"
 #include "g_phys.h"
@@ -1482,4 +1483,55 @@ Vector BotMovement::GetCurrentPathDirection() const
     }
 
     return m_pPath->GetCurrentDirection();
+}
+
+// Construct for a single query with the perceived target bearing or current path tangent.
+BotLearn::Clearance BotLearn::CheckRoute(Player& player, BotMovement& movement, float basisYaw)
+{
+    static_assert(BUTTON_LEAN_LEFT == 16 && BUTTON_LEAN_RIGHT == 32);
+    if (!std::isfinite(basisYaw) || !player.client || (!player.groundentity && !player.client->ps.walking)) {
+        return {};
+    }
+    Vector forward, right;
+    Vector(0, basisYaw, 0).AngleVectors(&forward, &right);
+    return [&, forward, right, basisYaw](const Step& a, const Step& b, bool last)
+    {
+        auto world = [&](const Step& s)
+        {
+            return player.origin + forward * s.along + right * s.lateral + Vector(0, 0, s.height);
+        };
+        Vector start = world(a), end = world(b), top = player.maxs;
+        auto   stance = std::min(a.stance, b.stance);
+        top.z         = stance == 2 ? PRONE_MAXS_Z : stance == 1 ? CROUCH_RUN_MAXS_Z : MAXS_Z;
+        auto trace    = [&](Vector from, Vector to)
+        {
+            return G_Trace(
+                from, player.mins, top, to, &player, MASK_PLAYERSOLID | CONTENTS_BOTCLIP, qtrue, "BotLearn::CheckRoute"
+            );
+        };
+        auto hull = trace(start, end);
+        if (hull.startsolid || hull.allsolid || hull.fraction < 1) {
+            return false;
+        }
+        if (b.grounded) {
+            auto floor = [&](Vector at)
+            {
+                auto hit = trace(at, at - Vector(0, 0, STEPSIZE));
+                return !hit.startsolid && hit.fraction < 1 && hit.plane.normal[2] >= MIN_WALK_NORMAL;
+            };
+            if (!floor(end) || (a.grounded && !floor((start + end) * .5f))) {
+                return false;
+            }
+        }
+        if (b.lean || (b.held & (BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT))) {
+            Vector side;
+            Vector(0, basisYaw + b.yaw, 0).AngleVectors(nullptr, &side);
+            bool left = b.lean < 0 || (!b.lean && (b.held & BUTTON_LEAN_LEFT));
+            auto lean = trace(end, end + side * (left ? -24.f : 24.f));
+            if (lean.startsolid || lean.fraction < 1) {
+                return false;
+            }
+        }
+        return !last || (!movement.IsPositionBanned(end) && movement.CanMoveTo(end));
+    };
 }

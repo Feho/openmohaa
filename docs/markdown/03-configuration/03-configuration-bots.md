@@ -201,7 +201,9 @@ The recorder keeps two seconds of recent history per human. Contact, an attack, 
 
 ### Human learning
 
-**Modes 1–3 persist aggregates by default.** The server stores conditional action counts, recent weights, evidence quality, bot-opponent weight, session counts and supported style averages. It does not write connection keys, raw combat timelines or individual style vectors. A style needs three contributing sessions. Reconnecting can count as a new session. The current controller continues to use its existing decisions while the model collects evidence.
+**Modes 1–3 persist aggregates and short human gestures by default.** The server stores conditional action counts, recent weights, evidence quality, bot-opponent weight, session counts and supported style averages. It does not write connection keys, raw combat timelines or individual style vectors. A style needs three contributing sessions. Reconnecting can count as a new session. The current controller continues to use its existing decisions while the model collects evidence.
+
+Each gesture retains 100–2,000 ms of local movement, relative view angles, lean, stance, jump, ground and reload state, held buttons and button changes. Entry context includes the action, previous action, phase, weapon, health, available clip count, visible target range and bearing when known, evidence quality and bot-opponent flag. These movement patterns may be identifying. The server keeps up to four gestures per connection per detailed context, 64 per action, phase and weapon family, and 2,048 or 480 KiB of gesture records per model, whichever fills first. It rotates examples from the largest groups. Snapshot validation, rollback, export and import cover the gestures and aggregates together. Older aggregate-only snapshots load with an empty library.
 
 The server checks for a batch every 180 seconds of simulation and saves changes on clean shutdown. Models are shared across maps with matching game, mode, tick rate, gameplay settings and weapon and ammunition definitions. Each rules key has two snapshot slots in the writable `bots/learning/` directory. The server starts with the latest verified generation or an empty model if neither slot passes validation. A failed save leaves the active model available. The directory limit `g_bot_learning_mb` defaults to 250 MiB and is read when a rules key loads. It includes staging files, protected takes, imports and exports. Free space before retrying a refused write. The server does not automatically delete manual recordings or old rules sets.
 
@@ -209,12 +211,12 @@ Run these commands at the **server console**. Client commands cannot administer 
 
 | Command | Effect |
 | --- | --- |
-| `botlearn status` | Show generation, rules key, collection state, bucket count, snapshot bytes, accepted and skipped updates and write failures. |
+| `botlearn status` | Show generation, rules key, collection state, bucket count, gesture count and payload bytes, snapshot bytes, accepted and skipped updates and write failures. |
 | `botlearn stats [weapon ID]` | Report weighted bucket entries, bot-opponent weight and mean effective support and confidence. One action can update multiple buckets. Use the numeric weapon ID from the event trace. |
 | `botlearn profiles` | List supported aggregate styles. |
 | `botlearn freeze`, `botlearn resume` | Persist the collection policy across restarts. Freezing discards open windows and suspends automatic recording and publication. Resume starts fresh windows under the current capture mode. Manual takes remain available. |
 | `botlearn save`, `botlearn validate` | Merge a batch now or verify the active generation. |
-| `botlearn export` | Write the active aggregate model to `export.bhi`. |
+| `botlearn export` | Write the active model and its gesture library to `export.bhi`. |
 | `botlearn import` | Read `import.bhi` from the writable learning directory. Only use trusted human data. Checksums check integrity and cannot establish provenance. Incompatible or invalid data leaves the active generation unchanged. |
 | `botlearn rollback` | Publish the previous verified snapshot under a new generation number. |
 | `botlearn reset confirm` | Publish an empty model for this rules key. The prior generation remains available for rollback. Manual files are unaffected. |

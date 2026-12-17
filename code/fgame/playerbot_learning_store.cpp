@@ -56,6 +56,21 @@ namespace BotLearn
                 rows.Float(v);
             }
         }
+        if (model.gestures.Count()) {
+            Writer library {model.gestures.Encode(model.rules)};
+            if (library.bytes.empty()) {
+                return {};
+            }
+            return WriteContainer(
+                ModelKind,
+                {
+                    {1, 1,                              meta    },
+                    {6, 1,                              library },
+                    {7, uint32_t(model.buckets.size()), rows    },
+                    {9, 1,                              manifest}
+            }
+            );
+        }
         return WriteContainer(
             ModelKind,
             {
@@ -69,7 +84,7 @@ namespace BotLearn
     bool Decode(std::string_view bytes, uint64_t rules, Model& result)
     {
         Sections sections {};
-        if (!rules || !OpenContainer(bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections)
+        if (!rules || !OpenContainer(bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, 1 << 6)
             || sections[1].count != 1 || sections[9].count != 1 || sections[7].count > MaxBuckets) {
             return false;
         }
@@ -78,6 +93,9 @@ namespace BotLearn
             return false;
         }
         Model model;
+        if (sections[6].bytes.data() && (sections[6].count != 1 || !model.gestures.Decode(sections[6].bytes, rules))) {
+            return false;
+        }
         model.rules      = rules;
         model.generation = manifest.Get(8);
         model.elapsed    = manifest.Get(8);

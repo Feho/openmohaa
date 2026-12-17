@@ -171,7 +171,8 @@ namespace BotLearn
         const std::string_view cmd = gi.Argv(1);
         if (cmd == "status") {
             gi.Printf(
-                "botlearn: generation %llu rules %llu %s, buckets %u, snapshot %u bytes, accepted %llu skipped %llu "
+                "botlearn: generation %llu rules %llu %s, buckets %u, gestures %u (%u payload bytes), snapshot %u "
+                "bytes, accepted %llu skipped %llu "
                 "failures %llu\n",
                 (unsigned long long)active.generation,
                 (unsigned long long)active.rules,
@@ -179,6 +180,8 @@ namespace BotLearn
                 : (g_bot_autorecord->integer >= 1 && g_bot_autorecord->integer <= 3) ? "collecting"
                                                                                      : "off",
                 unsigned(active.buckets.size()),
+                unsigned(active.gestures.Count()),
+                unsigned(active.gestures.Bytes()),
                 unsigned(Encode(active).size()),
                 (unsigned long long)learner.accepted,
                 (unsigned long long)learner.skipped,

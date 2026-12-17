@@ -1,5 +1,5 @@
 #pragma once
-#include "playerbot_combat_record.h"
+#include "playerbot_combat_clips.h"
 #include <map>
 #include <optional>
 #include <tuple>
@@ -73,6 +73,7 @@ namespace BotLearn
         float  quality;
         bool   versusBot;
         Traits traits;
+        size_t record = 0, focus = 0;
     };
 
     std::vector<Observation> ExtractEpisodes(const BotCapture::Window& window);
@@ -97,6 +98,7 @@ namespace BotLearn
         uint64_t              rules = 0, generation = 0, elapsed = 0;
         std::map<Key, Bucket> buckets;
         std::vector<Cluster>  styles;
+        Library               gestures;
 
         void                  Decay(uint64_t ms);
         Estimate              Query(Key key) const;
@@ -110,7 +112,7 @@ namespace BotLearn
             Histogram counts {};
             float     weight = 0, quality = 0, squares = 0, bots = 0;
             float     used         = 0;
-            unsigned  observations = 0;
+            unsigned  observations = 0, gestures = 0;
         };
 
         struct Session {

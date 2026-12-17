@@ -70,7 +70,7 @@ namespace BotRecording
     }
 
     // Bit positions match section IDs. Only sections understood by this decoder are required.
-    bool OpenContainer(std::string_view bytes, uint16_t kind, unsigned required, Sections& sections)
+    bool OpenContainer(std::string_view bytes, uint16_t kind, unsigned required, Sections& sections, unsigned accepted)
     {
         if (bytes.size() < HeaderSize || bytes.size() > MaxBytes) {
             return false;
@@ -93,7 +93,7 @@ namespace BotRecording
             if (!file.ok || flags > 1) {
                 return false;
             }
-            if (type >= sections.size() || !(required & (1u << type))) {
+            if (type >= sections.size() || !((required | accepted) & (1u << type))) {
                 if (!flags) {
                     return false;
                 }
@@ -105,7 +105,7 @@ namespace BotRecording
             seen |= 1u << type;
             sections[type] = {data, static_cast<uint32_t>(records)};
         }
-        return file.Done() && seen == required;
+        return file.Done() && (seen & required) == required;
     }
 
     namespace

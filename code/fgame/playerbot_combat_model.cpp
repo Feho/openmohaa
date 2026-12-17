@@ -91,6 +91,12 @@ namespace BotLearn
                     ++skipped;
                     continue;
                 }
+                if (key == obs.key && p.gestures < 4) {
+                    auto gesture = ExtractGesture(window, obs);
+                    if (gesture && candidate.gestures.Insert(candidate.rules, std::move(*gesture))) {
+                        ++p.gestures;
+                    }
+                }
                 p.counts[size_t(obs.action)] += weight;
                 ++p.observations;
                 p.squares += weight * weight;
@@ -173,9 +179,11 @@ namespace BotLearn
             b.squares += p.squares * scale * scale;
             b.quality += p.quality * scale;
             b.bots += p.bots * scale;
-            float used = p.used + p.weight * scale;
-            p          = {};
-            p.used     = used;
+            float used     = p.used + p.weight * scale;
+            auto  retained = p.gestures;
+            p              = {};
+            p.used         = used;
+            p.gestures     = retained;
         }
     }
 

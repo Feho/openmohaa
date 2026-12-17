@@ -162,7 +162,15 @@ namespace BotLearn
             auto emit = [&](Phase phase)
             {
                 key.phase = phase;
-                result.push_back({key, action, quality, against == Source::Bot, traits});
+                result.push_back(
+                    {key,
+                     action,
+                     quality,
+                     against == Source::Bot,
+                     traits,
+                     size_t(&r - window.records.data()),
+                     focused ? size_t(contact - window.records.data()) + 1 : 0}
+                );
             };
             if (visible) {
                 emit(Phase::Exposure);
