@@ -44,6 +44,12 @@ static constexpr float BOT_TAKEGEN_ALONG_SHARE    = 0.8f;
 
 static constexpr int BOT_TAKEGEN_WALKS_PER_TAKE = 200;
 
+// What blocks a bot, without the players that happen to stand there now
+static constexpr int BOT_TAKEGEN_TRACE_MASK = (MASK_PLAYERSOLID | CONTENTS_BOTCLIP) & ~CONTENTS_BODY;
+
+// Digital keys: a direction counts once it is this much of the key's axis
+static constexpr float BOT_TAKEGEN_KEY_SHARE = 0.38f;
+
 static float Smoothstep(float s)
 {
     s = Q_clamp_float(s, 0.0f, 1.0f);
@@ -107,8 +113,10 @@ bool BotTakeGenerator::IsStill(const Source& source, int sample) const
         return false;
     }
 
+    // The velocity is horizontal, so a jump straight up would look still without the ground check
     for (int i = sample - BOT_TAKEGEN_STILL_HALF; i <= sample + BOT_TAKEGEN_STILL_HALF; i++) {
-        if (source.velocity[i].lengthSquared() >= Square(BOT_TAKEGEN_STILL_SPEED)) {
+        if (!source.take->samples[i].onGround
+            || source.velocity[i].lengthSquared() >= Square(BOT_TAKEGEN_STILL_SPEED)) {
             return false;
         }
     }
@@ -229,7 +237,20 @@ void BotTakeGenerator::FindLinks()
                             continue;
                         }
 
-                        source.links[i].push_back(other);
+                        // One link per other take, the closest, so that long pauses at the same spot
+                        // do not link every sample to every sample
+                        std::vector<Point>& links = source.links[i];
+                        const auto          same  = std::find_if(
+                            links.begin(), links.end(), [&other](const Point& p) { return p.take == other.take; }
+                        );
+
+                        if (same == links.end()) {
+                            links.push_back(other);
+                        } else if ((m_sources[same->take].take->samples[same->sample].origin - from.origin)
+                                       .lengthSquared()
+                                   > delta.lengthSquared()) {
+                            *same = other;
+                        }
                     }
                 }
             }
@@ -288,7 +309,8 @@ bool BotTakeGenerator::Walk(std::vector<Piece>& pieces)
         if (i >= (int)seq.samples.size() - 1 || (total >= target && source.still[i])
             || total >= target + BOT_TAKEGEN_OVERTIME_MS) {
             pieces.push_back({take, first, i});
-            return true;
+            // A last piece cut short right after a switch is left out
+            return pieceMs >= BOT_TAKEGEN_MIN_PIECE_MS;
         }
 
         if (pieceMs >= BOT_TAKEGEN_MIN_PIECE_MS && !source.links[i].empty()
@@ -333,8 +355,9 @@ bool BotTakeGenerator::IsJoinClear(const Vector& from, const Vector& to) const
     const Vector  mins(MINS_X, MINS_Y, MINS_Z);
     const Vector  maxs(MAXS_X, MAXS_Y, MAXS_Z - STEPSIZE);
     const Vector  rise(0, 0, STEPSIZE);
-    const trace_t trace =
-        G_Trace(from + rise, mins, maxs, to + rise, NULL, MASK_PLAYERSOLID, false, "BotTakeGenerator::IsJoinClear");
+    const trace_t trace = G_Trace(
+        from + rise, mins, maxs, to + rise, NULL, BOT_TAKEGEN_TRACE_MASK, false, "BotTakeGenerator::IsJoinClear"
+    );
 
     return !trace.startsolid && !trace.allsolid && trace.fraction == 1.0f;
 }
@@ -366,6 +389,7 @@ bool BotTakeGenerator::Build(const std::vector<Piece>& pieces, BotSequence& take
         }
 
         const float yawBlendMs = Q_max(BOT_TAKEGEN_BLEND_MS, fabs(yawOffset) * BOT_TAKEGEN_BLEND_MS_PER_DEG);
+        bool        blending   = n > 0;
 
         for (int k = piece.first; k <= piece.last; k++) {
             BotSequenceSample sample = source.samples[k];
@@ -377,10 +401,13 @@ bool BotTakeGenerator::Build(const std::vector<Piece>& pieces, BotSequence& take
             sample.origin += offset * w;
             sample.yaw   = AngleNormalize360(sample.yaw + yawOffset * wv);
             sample.pitch = Q_clamp_float(sample.pitch + pitchOffset * wv, -89.0f, 89.0f);
+            TurnKeys(sample, -yawOffset * wv);
 
-            if (w > 0.0f && !IsJoinClear(take.samples.back().origin, sample.origin)) {
+            // Up to the first sample that is back on the recorded track
+            if (blending && !IsJoinClear(take.samples.back().origin, sample.origin)) {
                 return false;
             }
+            blending = w > 0.0f;
 
             take.samples.push_back(sample);
         }
@@ -394,13 +421,57 @@ bool BotTakeGenerator::Build(const std::vector<Piece>& pieces, BotSequence& take
     return take.samples.size() >= 2;
 }
 
+void BotTakeGenerator::TurnKeys(BotSequenceSample& sample, float degrees)
+{
+    // The view turned by -degrees: turn the keys the other way so that they still push the same way
+    const float forward = sample.forwardmove;
+    const float left    = -sample.rightmove;
+    const float size    = Q_max(fabs(forward), fabs(left));
+
+    if (!size || !degrees) {
+        return;
+    }
+
+    const float rad = DEG2RAD(degrees);
+    const float f   = forward * cosf(rad) - left * sinf(rad);
+    const float l   = forward * sinf(rad) + left * cosf(rad);
+    const float len = sqrtf(f * f + l * l);
+
+    const auto key = [size, len](float v)
+    {
+        return fabs(v) < BOT_TAKEGEN_KEY_SHARE * len ? 0 : (int)(v > 0 ? size : -size);
+    };
+
+    sample.forwardmove = key(f);
+    sample.rightmove   = -key(l);
+}
+
 BotTakeGenerator::Outline BotTakeGenerator::MakeOutline(const BotSequence& take)
 {
-    Outline      outline;
-    const size_t count = take.samples.size();
+    // Spread by distance travelled, so that pauses do not change the outline of a route
+    std::vector<float> travelled {0.0f};
+
+    for (size_t i = 1; i < take.samples.size(); i++) {
+        travelled.push_back(travelled.back() + (take.samples[i].origin - take.samples[i - 1].origin).length());
+    }
+
+    Outline outline;
+    size_t  k = 0;
 
     for (int i = 0; i < BOT_TAKEGEN_OUTLINE_POINTS; i++) {
-        outline.push_back(take.samples[(count - 1) * i / (BOT_TAKEGEN_OUTLINE_POINTS - 1)].origin);
+        const float at = travelled.back() * i / (BOT_TAKEGEN_OUTLINE_POINTS - 1);
+
+        while (k + 1 < travelled.size() && travelled[k + 1] < at) {
+            k++;
+        }
+        if (k + 1 >= travelled.size()) {
+            outline.push_back(take.samples.back().origin);
+            continue;
+        }
+
+        const float span = travelled[k + 1] - travelled[k];
+        const float f    = span > 0.0f ? (at - travelled[k]) / span : 0.0f;
+        outline.push_back(take.samples[k].origin + (take.samples[k + 1].origin - take.samples[k].origin) * f);
     }
 
     return outline;
@@ -425,7 +496,7 @@ bool BotTakeGenerator::IsNew(const BotSequence& take, Outline& outline) const
         float sum = 0.0f;
 
         for (int i = 0; i < BOT_TAKEGEN_OUTLINE_POINTS; i++) {
-            sum += (outline[i] - other[i]).lengthXY();
+            sum += (outline[i] - other[i]).length();
         }
         if (sum / BOT_TAKEGEN_OUTLINE_POINTS < BOT_TAKEGEN_SAME_OUTLINE) {
             return false;
@@ -441,7 +512,7 @@ bool BotTakeGenerator::IsNew(const BotSequence& take, Outline& outline) const
                 source.take->samples.begin(),
                 source.take->samples.end(),
                 [&point](const BotSequenceSample& s)
-                { return (s.origin - point).lengthXYSquared() < Square(BOT_TAKEGEN_ALONG_DIST); }
+                { return (s.origin - point).lengthSquared() < Square(BOT_TAKEGEN_ALONG_DIST); }
             );
             along += near;
         }

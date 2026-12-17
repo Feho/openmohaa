@@ -1727,6 +1727,10 @@ void BotSequenceManager::CommandRecord(const BotSequenceCaller& caller)
             "this name cannot be used, take up to %d of these characters: A-Z a-z 0-9 _ -", (int)BOT_SEQ_NAME_MAX
         );
         return;
+    } else if (IsGeneratedName(name)) {
+        // Takes with this prefix are treated as generated ones
+        caller.Print("names starting with '%s' are kept for botseq generate", BOT_SEQ_GENERATED_PREFIX);
+        return;
     } else if (FindSequenceFile(name, existing)
                || std::any_of(
                    m_recordings.begin(),
@@ -1984,6 +1988,12 @@ void BotSequenceManager::CommandGenerate(const BotSequenceCaller& caller)
 
         if (!generator.Generate(take, description)) {
             break;
+        }
+
+        // Sources recorded at a high frame rate could add up to more than a take file may hold
+        if (take.samples.size() > BOT_SEQ_MAX_SAMPLES || take.Duration() > BOT_SEQ_MAX_MS) {
+            made--;
+            continue;
         }
 
         take.name = GetAutoName(BOT_SEQ_GENERATED_PREFIX);

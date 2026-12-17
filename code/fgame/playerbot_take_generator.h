@@ -64,6 +64,7 @@ private:
     bool IsJoinClear(const Vector& from, const Vector& to) const;
     bool IsNew(const BotSequence& take, Outline& outline) const;
 
+    static void    TurnKeys(BotSequenceSample& sample, float degrees);
     static Outline MakeOutline(const BotSequence& take);
     static float   TravelXY(const BotSequence& take);
 
