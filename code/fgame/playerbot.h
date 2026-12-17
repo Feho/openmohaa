@@ -1067,6 +1067,8 @@ public:
     );
     void StopSequence(const char *reason);
     bool IsPlayingSequence(void) const;
+    // Walking where its own pathing leads it: not fighting, dodging a grenade or playing a take
+    bool IsWalkingOnPatrol(void) const;
 
     const char *ScriptCommandStatus(int commandId) const;
 

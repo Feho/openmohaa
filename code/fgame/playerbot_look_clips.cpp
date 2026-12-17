@@ -668,14 +668,17 @@ void BotLookClips::AddBotLookAround(BotLookKind kind, const std::vector<BotLookP
     m_bots[(size_t)kind].Add(BotLookMotion::Analyze(points));
 }
 
-void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<str>& paths) const
+void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<str>& paths)
 {
     int    numFiles = 0;
     char **files    = gi.FS_ListFiles(directory, ".seq", qfalse, &numFiles);
 
     if (files) {
         for (int i = 0; i < numFiles; i++) {
-            paths.push_back(directory + "/" + files[i]);
+            // Generated takes repeat stretches of the recorded ones
+            if (!BotSequenceManager::IsGeneratedName(files[i])) {
+                paths.push_back(directory + "/" + files[i]);
+            }
         }
         gi.FS_FreeFileList(files);
     }

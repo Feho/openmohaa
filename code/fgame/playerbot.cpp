@@ -2384,6 +2384,12 @@ bool BotController::IsPlayingSequence(void) const
     return m_sequence.IsActive();
 }
 
+bool BotController::IsWalkingOnPatrol(void) const
+{
+    return m_engagementMode != BotEngagementMode::Attack && m_hazardMode == BotHazardMode::None
+        && m_tacticalMode != BotTacticalMode::Sequence && !m_sequence.IsActive();
+}
+
 bool BotController::PlaySequence(
     std::shared_ptr<const BotSequence> sequence,
     bool                               live,
