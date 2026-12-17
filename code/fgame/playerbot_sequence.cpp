@@ -2028,6 +2028,19 @@ void BotSequenceManager::CommandGenerate(const BotSequenceCaller& caller)
     }
 }
 
+// How far the view goes, for the synthesized takes
+static float ViewDistance(const Vector& eyes, float yaw)
+{
+    static constexpr float maxDist = 1024.0f;
+    Vector                 forward;
+
+    AngleVectors(Vector(0, yaw, 0), forward, NULL, NULL);
+    const trace_t trace =
+        G_Trace(eyes, vec_zero, vec_zero, eyes + forward * maxDist, NULL, MASK_SOLID, false, "BotSequence::ViewDistance");
+
+    return trace.startsolid ? 0.0f : trace.fraction * maxDist;
+}
+
 void BotSequenceManager::CommandSynthesize(const BotSequenceCaller& caller)
 {
     if (gi.Argc() > 2 && !Q_stricmp(gi.Argv(2), "stop")) {
@@ -2067,6 +2080,24 @@ void BotSequenceManager::CommandSynthesize(const BotSequenceCaller& caller)
     if (!style->NumPieces()) {
         caller.Print("no recorded take to learn from: record a few takes, on any map");
         return;
+    }
+
+    // How much the recorded takes of this map look at walls, to compare
+    int   mapTakes = 0;
+    float blocked  = 0.0f;
+    for (const str& name : ListSequences()) {
+        str        error;
+        const auto take = IsGeneratedName(name) ? nullptr : LoadSequence(name, error);
+
+        if (take) {
+            blocked += BotTakeStyle::BlockedShare(*take, ViewDistance);
+            mapTakes++;
+        }
+    }
+    if (mapTakes) {
+        caller.Print(
+            "the %d recorded takes of this map look at a wall %.0f%% of the time", mapTakes, blocked * 100.0f / mapTakes
+        );
     }
 
     StopSynthesis();
@@ -2173,7 +2204,8 @@ void BotSequenceManager::FinishRoute(const Route& route)
     BotSequence take;
     str         path;
 
-    if (!m_style->Synthesize(route.points, m_synthRandom, take) || take.samples.size() > BOT_SEQ_MAX_SAMPLES) {
+    if (!m_style->Synthesize(route.points, m_synthRandom, ViewDistance, take)
+        || take.samples.size() > BOT_SEQ_MAX_SAMPLES) {
         return;
     }
 
@@ -2192,10 +2224,11 @@ void BotSequenceManager::FinishRoute(const Route& route)
     m_revision++;
     m_synthLeft--;
     m_synthCaller.Print(
-        "saved '%s': %.1f s on a route of %.0f units, %d left",
+        "saved '%s': %.1f s on a route of %.0f units, view on a wall %.0f%% of the time, %d left",
         take.name.c_str(),
         take.Duration() / 1000.0f,
         length,
+        BotTakeStyle::BlockedShare(take, ViewDistance) * 100.0f,
         m_synthLeft
     );
 

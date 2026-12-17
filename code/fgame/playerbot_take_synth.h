@@ -5,6 +5,7 @@
 #include "g_local.h"
 #include "playerbot_sequence.h"
 
+#include <functional>
 #include <memory>
 #include <random>
 #include <vector>
@@ -20,11 +21,20 @@
 class BotTakeStyle
 {
 public:
+    // How far the view goes from the eyes toward a yaw, up to a limit
+    using ViewDistance = std::function<float(const Vector& eyes, float yaw)>;
+
     void   Build(const std::vector<std::shared_ptr<const BotSequence>>& takes);
     size_t NumPieces() const;
 
     // route: points walked by a bot, on the ground, a few units apart. False when the route is too short.
-    bool Synthesize(const std::vector<Vector>& route, std::mt19937& random, BotSequence& take) const;
+    // The view, copied from other places, is turned away from walls it would stare at.
+    bool Synthesize(
+        const std::vector<Vector>& route, std::mt19937& random, const ViewDistance& viewDistance, BotSequence& take
+    ) const;
+
+    // Share of the time the view of a take stops on something closer than the open distance
+    static float BlockedShare(const BotSequence& take, const ViewDistance& viewDistance);
 
 private:
     struct Step {
@@ -47,6 +57,9 @@ private:
     };
 
     void AddTake(const BotSequence& take);
+
+    static Vector Eyes(const BotSequenceSample& sample);
+    static void   OpenView(BotSequence& take, const ViewDistance& viewDistance);
 
 private:
     std::vector<Piece> m_pieces;

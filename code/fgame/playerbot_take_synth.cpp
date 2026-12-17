@@ -33,6 +33,20 @@ static constexpr float BOT_SYNTH_MIN_ROUTE = 512.0f;
 static constexpr float BOT_SYNTH_KEY_SHARE = 0.38f;
 static constexpr int   BOT_SYNTH_KEY       = 127;
 
+// The view stops on something closer than this: a wall, a corner
+static constexpr float BOT_SYNTH_OPEN_DIST = 128.0f;
+static constexpr float BOT_SYNTH_FAR_DIST  = 1024.0f;
+// A blocked hold is only turned when this much open space is near: glancing at a close corner is fine,
+// staring at a wall with the room behind is not
+static constexpr float BOT_SYNTH_OPEN_AREA = 512.0f;
+// The view holds while it turns slower than this, for at least this time
+static constexpr float BOT_SYNTH_HOLD_SPEED = 40.0f; // Degrees per second
+static constexpr int   BOT_SYNTH_HOLD_MS    = 250;
+// Turns tried to open a blocked hold, and how much a larger turn costs against a farther view
+static constexpr float BOT_SYNTH_OPEN_STEP      = 15.0f;
+static constexpr float BOT_SYNTH_OPEN_MAX       = 90.0f;
+static constexpr float BOT_SYNTH_OPEN_TURN_COST = 0.5f; // Per 90 degrees, against 1 for the farthest view
+
 namespace
 {
     /**
@@ -177,7 +191,9 @@ void BotTakeStyle::AddTake(const BotSequence& take)
     }
 }
 
-bool BotTakeStyle::Synthesize(const std::vector<Vector>& points, std::mt19937& random, BotSequence& take) const
+bool BotTakeStyle::Synthesize(
+    const std::vector<Vector>& points, std::mt19937& random, const ViewDistance& viewDistance, BotSequence& take
+) const
 {
     take.samples.clear();
 
@@ -299,6 +315,8 @@ bool BotTakeStyle::Synthesize(const std::vector<Vector>& points, std::mt19937& r
         return false;
     }
 
+    OpenView(take, viewDistance);
+
     // Keys that push the way the take goes, seen from the view
     for (size_t i = 0; i < take.samples.size(); i++) {
         BotSequenceSample& sample = take.samples[i];
@@ -323,4 +341,127 @@ bool BotTakeStyle::Synthesize(const std::vector<Vector>& points, std::mt19937& r
     }
 
     return true;
+}
+
+Vector BotTakeStyle::Eyes(const BotSequenceSample& sample)
+{
+    const float height = sample.stance == BotSequenceStance::Stand  ? DEFAULT_VIEWHEIGHT
+                       : sample.stance == BotSequenceStance::Crouch ? CROUCH_VIEWHEIGHT
+                                                                    : PRONE_VIEWHEIGHT;
+    return sample.origin + Vector(0, 0, height);
+}
+
+float BotTakeStyle::BlockedShare(const BotSequence& take, const ViewDistance& viewDistance)
+{
+    int blocked = 0;
+
+    for (const BotSequenceSample& sample : take.samples) {
+        blocked += viewDistance(Eyes(sample), sample.yaw) < BOT_SYNTH_OPEN_DIST;
+    }
+
+    return take.samples.empty() ? 0.0f : (float)blocked / take.samples.size();
+}
+
+/*
+ * The view of a piece was right where it was recorded, not on this route, so it may stare at a wall
+ * while the room is open behind. Each blocked hold of the view is turned toward the farthest view
+ * nearby, and the turns between holds are stretched to get there, as a player would turn further.
+ */
+void BotTakeStyle::OpenView(BotSequence& take, const ViewDistance& viewDistance)
+{
+    std::vector<BotSequenceSample>& samples = take.samples;
+    const size_t                    count   = samples.size();
+
+    struct Hold {
+        size_t first  = 0;
+        size_t last   = 0;
+        float  offset = 0.0f;
+    };
+
+    const auto holding = [&samples](size_t k)
+    {
+        const int dt = samples[k].time - samples[k - 1].time;
+        return fabs(AngleSubtract(samples[k].yaw, samples[k - 1].yaw)) * 1000.0f <= BOT_SYNTH_HOLD_SPEED * Q_max(dt, 1);
+    };
+
+    std::vector<Hold> holds;
+    for (size_t i = 1; i < count;) {
+        if (!holding(i)) {
+            i++;
+            continue;
+        }
+
+        size_t last = i;
+        while (last + 1 < count && holding(last + 1)) {
+            last++;
+        }
+
+        if (samples[last].time - samples[i - 1].time >= BOT_SYNTH_HOLD_MS) {
+            holds.push_back({i - 1, last, 0.0f});
+        }
+        i = last + 1;
+    }
+
+    if (holds.empty()) {
+        return;
+    }
+
+    // The nearest view along a hold, from its start, middle and end
+    const auto holdDistance = [&](const Hold& hold, float offset)
+    {
+        const size_t points[] = {hold.first, (hold.first + hold.last) / 2, hold.last};
+        float        nearest  = BOT_SYNTH_FAR_DIST;
+
+        for (size_t k : points) {
+            nearest = Q_min(nearest, viewDistance(Eyes(samples[k]), samples[k].yaw + offset));
+        }
+        return nearest;
+    };
+
+    for (Hold& hold : holds) {
+        if (holdDistance(hold, 0.0f) >= BOT_SYNTH_OPEN_DIST) {
+            continue;
+        }
+
+        float bestScore = -1.0f;
+        for (float turn = BOT_SYNTH_OPEN_STEP; turn <= BOT_SYNTH_OPEN_MAX; turn += BOT_SYNTH_OPEN_STEP) {
+            for (float offset : {turn, -turn}) {
+                const float distance = holdDistance(hold, offset);
+
+                if (distance < BOT_SYNTH_OPEN_AREA) {
+                    continue;
+                }
+
+                const float score = distance / BOT_SYNTH_FAR_DIST - BOT_SYNTH_OPEN_TURN_COST * turn / 90.0f;
+                if (score > bestScore) {
+                    bestScore   = score;
+                    hold.offset = offset;
+                }
+            }
+        }
+    }
+
+    // Holds keep their offset, the turns between them go from one offset to the next
+    size_t next = 0;
+    for (size_t i = 0; i < count; i++) {
+        while (next < holds.size() && holds[next].last < i) {
+            next++;
+        }
+
+        float offset;
+        if (next >= holds.size()) {
+            offset = holds.back().offset;
+        } else if (i >= holds[next].first || !next) {
+            offset = holds[next].offset;
+        } else {
+            const Hold& from = holds[next - 1];
+            const Hold& to   = holds[next];
+            const float span = samples[to.first].time - samples[from.last].time;
+            const float f    = span > 0.0f ? (samples[i].time - samples[from.last].time) / span : 1.0f;
+
+            offset = from.offset + (to.offset - from.offset) * f;
+        }
+
+        samples[i].yaw = AngleNormalize360(samples[i].yaw + offset);
+    }
 }
