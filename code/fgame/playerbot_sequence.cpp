@@ -1,6 +1,7 @@
 // playerbot_sequence.cpp: Recording of a player's movement, and its playback by a bot
 
 #include "playerbot_observation.h"
+#include "playerbot_learning.h"
 #include "playerbot_sequence.h"
 #include "playerbot.h"
 #include "playerbot_look_clips.h"
@@ -1036,7 +1037,7 @@ bool BotSequenceManager::SaveSequence(const BotSequence& sequence, str& path) co
         return false;
     }
 
-    return gi.FS_WriteFile(path, bytes.data(), bytes.size()) == (int)bytes.size();
+    return BotLearn::Fits(bytes.size()) && gi.FS_WriteFile(path, bytes.data(), bytes.size()) == (int)bytes.size();
 }
 
 int BotSequenceManager::GetRevision() const
@@ -1180,7 +1181,7 @@ static const char *GetRecordObstacle(Player *player)
 
 void BotSequenceManager::Cleanup()
 {
-    BotCapture::Reset();
+    BotCapture::Shutdown();
     while (!m_recordings.empty()) {
         CancelRecording(0, "the map is ending");
     }
@@ -1211,7 +1212,7 @@ void BotSequenceManager::NoticeUsercmd(const Player *player, const usercmd_t& cm
 
 static bool AutoEnabled(bool bot)
 {
-    return g_gametype->integer != GT_SINGLE_PLAYER
+    return !BotLearn::Frozen() && g_gametype->integer != GT_SINGLE_PLAYER
         && (g_bot_autorecord->integer == 2 || (!bot && g_bot_autorecord->integer == 1));
 }
 
@@ -1467,6 +1468,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
 
     if (!ent && !Q_stricmp(command, "capture")) {
         BotCapture::PrintStats();
+    } else if (!ent && !Q_stricmp(command, "events")) {
+        BotCapture::Events(!Q_stricmp(gi.Argv(2), "on"));
     } else if (!Q_stricmp(command, "record")) {
         CommandRecord(caller);
     } else if (!Q_stricmp(command, "cancel")) {
@@ -1487,6 +1490,7 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
             "  botseq record [name] [player]: start recording, or stop and save\n"
             "  botseq cancel [player]\n"
             "  botseq list\n"
+            "  botseq events on|off (server console only): trace closed windows\n"
             "  botseq capture (server console only): observation counters\n"
             "  botseq play <name|last> [bot] [live]\n"
             "  botseq stop [bot]\n"

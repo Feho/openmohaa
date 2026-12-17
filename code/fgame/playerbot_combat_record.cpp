@@ -48,10 +48,14 @@ namespace BotCapture
         context = next;
     }
 
-    void Recorder::Reset()
+    void Recorder::Reset(bool keepBindings)
     {
         for (auto& track : tracks) {
-            track = Track {};
+            auto actor = track.actor;
+            track      = Track {};
+            if (keepBindings) {
+                track.actor = actor;
+            }
         }
         ready.clear();
         context = {};
@@ -205,6 +209,7 @@ namespace BotCapture
         track.nextRoutine = -1;
         if (!track.entries.empty() && track.entries.size() > track.history) {
             Window window;
+            window.session    = track.actor;
             window.context    = context;
             window.end        = reason;
             window.incomplete = track.incomplete || reason == End::Discontinuity || reason == End::Disconnect;

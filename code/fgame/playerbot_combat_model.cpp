@@ -1,0 +1,254 @@
+#include "playerbot_combat_model.h"
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+namespace BotLearn
+{
+    namespace
+    {
+        float Sum(const Histogram& h)
+        {
+            return std::accumulate(h.begin(), h.end(), 0.f);
+        }
+
+        // Broadest first, so sparse estimates can use the preceding distribution as prior.
+        std::vector<Key> Levels(Key k)
+        {
+            std::vector<Key> keys {k};
+            auto             add = [&]
+            {
+                if (keys.back() != k) {
+                    keys.push_back(k);
+                }
+            };
+            k.history = Action::None;
+            add();
+            k.previous = Action::None;
+            k.range = k.pressure = k.style = 0;
+            add();
+            if (k.family) {
+                k.weapon = 0;
+            }
+            add();
+            std::reverse(keys.begin(), keys.end());
+            return keys;
+        }
+
+        size_t Nearest(const std::vector<Cluster>& styles, const Traits& traits, bool create)
+        {
+            float  best  = create && styles.size() < MaxStyles ? .35f : 100.f;
+            size_t index = styles.size();
+            for (size_t i = 0; i < styles.size(); ++i) {
+                float distance = 0;
+                for (size_t j = 0; j < traits.size(); ++j) {
+                    float delta = styles[i].mean[j] - traits[j];
+                    distance += delta * delta;
+                }
+                if (distance < best) {
+                    best  = distance;
+                    index = i;
+                }
+            }
+            return index;
+        }
+    } // namespace
+
+    void Learner::Accumulate(const BotCapture::Window& window)
+    {
+        if (!window.session.key || window.session.source != BotCapture::Source::Human || !candidate.rules
+            || window.context.rules != candidate.rules
+            || (sessions.size() >= BotCapture::MaxActors && !sessions.contains(window.session.key))) {
+            ++skipped;
+            return;
+        }
+        auto& session = sessions[window.session.key];
+        for (auto obs : ExtractEpisodes(window)) {
+            const float weight = obs.quality * (obs.versusBot ? .5f : 1.f);
+            if (session.weight + weight > 4096 || weight <= 0) {
+                ++skipped;
+                continue;
+            }
+            session.weight += weight;
+            for (size_t i = 0; i < obs.traits.size(); ++i) {
+                session.traits[i] += (obs.traits[i] - session.traits[i]) * weight / session.weight;
+            }
+            if (!candidate.styles.empty()) {
+                auto index = Nearest(candidate.styles, session.traits, false);
+                if (candidate.styles[index].sessions >= 3) {
+                    obs.key.style = index + 1;
+                }
+            }
+            for (auto key : Levels(obs.key)) {
+                // Reserve the last quarter for transferable contexts on long connections.
+                size_t limit = key.pressure ? 768 : 1024;
+                if (session.pending.size() >= limit && !session.pending.contains(key)) {
+                    ++skipped;
+                    continue;
+                }
+                auto& p = session.pending[key];
+                if (p.used >= 4) {
+                    ++skipped;
+                    continue;
+                }
+                p.counts[size_t(obs.action)] += weight;
+                ++p.observations;
+                p.squares += weight * weight;
+                p.weight += weight;
+                p.quality += weight * obs.quality;
+                if (obs.versusBot) {
+                    p.bots += weight;
+                }
+                ++accepted;
+            }
+        }
+    }
+
+    bool Learner::Disconnect(uint64_t id)
+    {
+        auto it = sessions.find(id);
+        if (it == sessions.end()) {
+            return false;
+        }
+        auto& session = it->second;
+        Flush(session);
+        bool changed = false;
+        if (session.weight) {
+            size_t index   = Nearest(candidate.styles, session.traits, true);
+            bool   pending = index == candidate.styles.size();
+            auto&  styles  = pending ? provisional : candidate.styles;
+            if (pending) {
+                index = Nearest(styles, session.traits, true);
+            }
+            if (index == styles.size()) {
+                styles.emplace_back();
+            }
+            auto& cluster = styles[index];
+            ++cluster.sessions;
+            for (size_t i = 0; i < cluster.mean.size(); ++i) {
+                cluster.mean[i] += (session.traits[i] - cluster.mean[i]) / cluster.sessions;
+            }
+            // Never serialize the vector of a single session.
+            if (pending && cluster.sessions >= 3) {
+                candidate.styles.push_back(cluster);
+                provisional.erase(provisional.begin() + index);
+                changed = true;
+            } else {
+                changed = !pending;
+            }
+        }
+        sessions.erase(it);
+        return changed;
+    }
+
+    void Learner::Merge(uint64_t ms)
+    {
+        candidate.Decay(ms);
+        for (auto& entry : sessions) {
+            Flush(entry.second);
+        }
+    }
+
+    void Learner::Flush(Session& session)
+    {
+        for (auto& [key, p] : session.pending) {
+            if (!p.weight) {
+                continue;
+            }
+            if (candidate.buckets.size() >= (key.pressure ? MaxBuckets * 3 / 4 : MaxBuckets)
+                && !candidate.buckets.contains(key)) {
+                ++skipped;
+                continue;
+            }
+            auto& b = candidate.buckets[key];
+            if (!p.used) {
+                ++b.sessions;
+            }
+            // Exact weighted bin sums avoid sampling error for discrete actions.
+            float scale = std::min(1.f / p.observations, (4.f - p.used) / p.weight);
+            for (size_t i = 1; i < Actions; ++i) {
+                b.total[i] += p.counts[i] * scale;
+                b.recent[i] += p.counts[i] * scale;
+            }
+            b.squares += p.squares * scale * scale;
+            b.quality += p.quality * scale;
+            b.bots += p.bots * scale;
+            float used = p.used + p.weight * scale;
+            p          = {};
+            p.used     = used;
+        }
+    }
+
+    void Model::Decay(uint64_t ms)
+    {
+        elapsed += ms;
+        float factor = std::exp2(-double(ms) / 86400000.);
+        for (auto& [key, b] : buckets) {
+            for (auto& count : b.recent) {
+                count *= factor;
+            }
+        }
+    }
+
+    Estimate Model::Query(Key key) const
+    {
+        Estimate result;
+        for (auto level : Levels(key)) {
+            auto it = buckets.find(level);
+            if (it == buckets.end()) {
+                continue;
+            }
+            const auto& b     = it->second;
+            float       total = Sum(b.total), recent = Sum(b.recent);
+            if (total <= 0 || b.squares <= 0) {
+                continue;
+            }
+            float prior = result.support ? 8 : 0;
+            float mix   = std::min(.25f, recent / total);
+            for (size_t i = 1; i < Actions; ++i) {
+                float count = (1 - mix) * b.total[i];
+                if (recent) {
+                    count += mix * total * b.recent[i] / recent;
+                }
+                result.probability[i] = (count + prior * result.probability[i]) / (total + prior);
+            }
+            result.support    = total * total / b.squares;
+            result.confidence = result.support / (result.support + 30) * std::min(1.f, b.quality / total)
+                              * std::min(1.f, b.sessions / 3.f);
+        }
+        return result;
+    }
+
+    Action Model::SampleTransition(Key key, float gate, float draw) const
+    {
+        auto estimate = Query(key);
+        if (!(gate >= 0 && gate < estimate.confidence && draw >= 0 && draw < 1)) {
+            return Action::None;
+        }
+        for (size_t i = 1; i < Actions; ++i) {
+            if ((draw -= estimate.probability[i]) < 0) {
+                return Action(i);
+            }
+        }
+        return Action::None;
+    }
+
+    std::optional<Traits> Model::SampleStyle(float draw) const
+    {
+        float total = 0;
+        for (auto& c : styles) {
+            if (c.sessions >= 3) {
+                total += c.sessions;
+            }
+        }
+        if (draw >= 0 && draw < 1) {
+            draw *= total;
+            for (auto& c : styles) {
+                if (c.sessions >= 3 && (draw -= c.sessions) < 0) {
+                    return c.mean;
+                }
+            }
+        }
+        return {};
+    }
+} // namespace BotLearn

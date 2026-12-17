@@ -10,6 +10,7 @@ namespace BotCapture
 {
     void Frame();
     void Reset();
+    void Shutdown();
     void Command(Player *player);
     void Disconnect(Player *player);
     void Boundary(Player *player);
@@ -19,6 +20,8 @@ namespace BotCapture
     void Death(Player *victim, Entity *attacker, Entity *inflictor, int cause);
     Shot Fire(Entity *owner, Weapon *weapon, bool projectile);
     void Impact(const Shot& shot, const Vector& position);
+    void Events(bool enabled);
+    void Inspect(const Window& window);
     void PrintStats();
 
     // Scope direct hits to their synchronous attack, including every pellet.

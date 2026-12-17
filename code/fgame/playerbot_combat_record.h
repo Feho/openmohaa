@@ -106,6 +106,7 @@ namespace BotCapture
     };
 
     struct Window {
+        Actor               session; // Transient only. Never encoded.
         Context             context;
         End                 end        = End::Routine;
         bool                incomplete = false;
@@ -144,12 +145,14 @@ namespace BotCapture
         void Finish(Actor observer, End reason);
         void Advance(int time);
 
+        void Pop() { ready.pop_front(); }
+
         const std::deque<Window>& Ready() const { return ready; }
 
         const Stats& Counters() const { return stats; }
 
         void SetContext(const Context& context);
-        void Reset();
+        void Reset(bool keepBindings = false);
 
     private:
         struct Entry {

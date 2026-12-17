@@ -671,7 +671,8 @@ void BotLookClips::AddBotLookAround(BotLookKind kind, const std::vector<BotLookP
 void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<str>& paths)
 {
     int    numFiles = 0;
-    char **files    = gi.FS_ListFiles(directory, ".bhi", qfalse, &numFiles);
+    // The root holds model snapshots. Takes always live under a map directory.
+    char **files = depth ? gi.FS_ListFiles(directory, ".bhi", qfalse, &numFiles) : nullptr;
 
     if (files) {
         for (int i = 0; i < numFiles; i++) {

@@ -160,6 +160,7 @@ Records how a player moves (walking, crouching, jumping, leaning, looking around
 
 - `botseq record [name] [player]`: Starts recording. The same command stops and saves. Without a name, the take is called `take_001`, `take_002` and so on. An existing take is never overwritten.
 - `botseq cancel [player]`: Stops recording without saving.
+- `botseq events on|off` toggles a server-console trace of events in closed windows. It starts off. Server logs can retain these details. Turn it off after diagnostics.
 - `botseq capture` reports aggregate observation counts, queued windows, evictions and overflows to the server console only. Counters reset when automatic collection stops or the map unloads.
 - `botseq list`: Shows each take’s duration, team, starting weapon, human or bot source and manual or automatic capture mode.
 - `botseq play <name|last> [bot] [live]`: A bot walks to the start point, then plays the take. Without a bot name or client number, the nearest one is used. The bot ignores enemies, unless `live` is given: it then stops playing when it sees an enemy, gets hurt or is near a grenade.
@@ -196,4 +197,26 @@ The multiplayer server uses `g_bot_autorecord` for both in-memory observation an
 
 The server samples human movement and controls, position, velocity, view, stance, health, active weapon, ammunition and reload state. It records visible contacts, audible cues, nearby cover and exits, objective changes, shots, impacts, damage and deaths. Other players can appear as context. Bot actions receive no training weight. The recorder keeps map and gameplay settings and uses temporary actor IDs. It does not collect player names, account IDs, addresses, chat or voice content. Movement paths can identify individuals.
 
-The recorder keeps two seconds of recent history per human. Contact, an attack, relevant sound or damage extends a combat window until three seconds after the last trigger. Long encounters split at ten seconds with two seconds of overlap. Each track holds up to 512 records. The server keeps up to 16 closed windows in memory and evicts the oldest first. Map cleanup clears these windows. This stage collects observations only. It does not train a model or save combat windows to disk.
+The recorder keeps two seconds of recent history per human. Contact, an attack, relevant sound or damage extends a combat window until three seconds after the last trigger. Long encounters split at ten seconds with two seconds of overlap. Each track holds up to 512 records. The server keeps up to 16 closed windows in memory and evicts the oldest first. The learner processes up to two closed windows per normal frame and flushes outstanding work on disconnect and map cleanup. It discards raw combat windows after analysis.
+
+### Human learning
+
+**Modes 1–3 persist aggregates by default.** The server stores conditional action counts, recent weights, evidence quality, bot-opponent weight, session counts and supported style averages. It does not write connection keys, raw combat timelines or individual style vectors. A style needs three contributing sessions. Reconnecting can count as a new session. The current controller continues to use its existing decisions while the model collects evidence.
+
+The server checks for a batch every 180 seconds of simulation and saves changes on clean shutdown. Models are shared across maps with matching game, mode, tick rate, gameplay settings and weapon and ammunition definitions. Each rules key has two snapshot slots in the writable `bots/learning/` directory. The server starts with the latest verified generation or an empty model if neither slot passes validation. A failed save leaves the active model available. The directory limit `g_bot_learning_mb` defaults to 250 MiB and is read when a rules key loads. It includes staging files, protected takes, imports and exports. Free space before retrying a refused write. The server does not automatically delete manual recordings or old rules sets.
+
+Run these commands at the **server console**. Client commands cannot administer learning.
+
+| Command | Effect |
+| --- | --- |
+| `botlearn status` | Show generation, rules key, collection state, bucket count, snapshot bytes, accepted and skipped updates and write failures. |
+| `botlearn stats [weapon ID]` | Report weighted bucket entries, bot-opponent weight and mean effective support and confidence. One action can update multiple buckets. Use the numeric weapon ID from the event trace. |
+| `botlearn profiles` | List supported aggregate styles. |
+| `botlearn freeze`, `botlearn resume` | Persist the collection policy across restarts. Freezing discards open windows and suspends automatic recording and publication. Resume starts fresh windows under the current capture mode. Manual takes remain available. |
+| `botlearn save`, `botlearn validate` | Merge a batch now or verify the active generation. |
+| `botlearn export` | Write the active aggregate model to `export.bhi`. |
+| `botlearn import` | Read `import.bhi` from the writable learning directory. Only use trusted human data. Checksums check integrity and cannot establish provenance. Incompatible or invalid data leaves the active generation unchanged. |
+| `botlearn rollback` | Publish the previous verified snapshot under a new generation number. |
+| `botlearn reset confirm` | Publish an empty model for this rules key. The prior generation remains available for rollback. Manual files are unaffected. |
+
+Import, rollback and reset replace pending learning work. They remain available while automatic collection is frozen.

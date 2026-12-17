@@ -74,6 +74,8 @@ static void Attribution()
     CHECK(Weight(Source::Human, Source::Human, Relation::Enemy) == 1);
     CHECK(Weight(Source::Human, Source::Bot, Relation::Enemy) == .5f);
     CHECK(Weight(Source::Human, Source::Human, Relation::Ally) == 0);
+    r.Reset(true);
+    CHECK(r.Live(replacement) && r.Ready().empty());
     r.Reset();
     CHECK(r.Ready().empty() && !r.Live(replacement));
     CHECK(r.Bind(1, Source::Human) != replacement);
@@ -134,8 +136,44 @@ static void Limits()
     }
 }
 
+static void ContextEdges()
+{
+    Recorder r;
+    auto     human = r.Bind(0, Source::Human), other = r.Bind(1, Source::Human);
+    auto     contact    = r.New(10, Kind::Contact);
+    contact.cue.checked = 3;
+    contact.cue.visible = 2;
+    contact.relation    = Relation::Enemy;
+    r.Observe(human, contact, human, other, true);
+    auto dry          = r.New(10, Kind::Command);
+    dry.state.pressed = 1;
+    dry.state.clip    = 0;
+    r.Observe(human, dry, human);
+    for (bool reloading : {true, false}) {
+        auto edge            = r.New(reloading ? 50 : 900, Kind::Reload);
+        edge.state.reloading = reloading;
+        r.Observe(human, edge, human);
+    }
+    r.Finish(human, End::Discontinuity);
+    const auto& events = r.Ready().front().records;
+    CHECK(events.size() == 4 && events[0].target == 2 && events[0].interactionWeight == 1);
+    CHECK(events[0].cue.visible == 2 && events[0].cue.checked == 3);
+    CHECK(events[1].state.pressed && !events[1].state.clip && !events[1].attack && !r.Counters().shots);
+    CHECK(events[2].state.reloading && !events[3].state.reloading);
+    CHECK(r.Ready().front().incomplete);
+    r.Pop();
+    auto mine = r.Fire(1000, human, 12, false);
+    r.Outcome(5000, Kind::Damage, human, other, Relation::Enemy, mine, 80, 5);
+    r.Outcome(5001, Kind::Damage, {}, other, Relation::Unknown, {}, 10, 5);
+    r.Finish(other, End::Death);
+    const auto& hits = r.Ready().back().records;
+    CHECK(hits.size() == 2 && hits[0].attack == mine.id && hits[0].state.weapon == 12);
+    CHECK(!hits[1].source && !hits[1].attack);
+}
+
 int main()
 {
+    ContextEdges();
     StationaryDuel();
     Attribution();
     RulesAndPellets();

@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 
 #include "gamecmds.h"
+#include "playerbot_learning.h"
 #include "glb_local.h"
 #include "camera.h"
 #include "viewthing.h"
@@ -74,6 +75,7 @@ consolecmd_t G_ConsoleCmds[] = {
     {"addbotnamed",     G_AddBotNamedCommand, qfalse},
     {"removebot",       G_RemoveBotCommand,   qfalse},
     {"botseq",          G_BotSeqCommand,      qtrue },
+    {"botlearn",        G_BotLearnCommand,    qfalse},
 #ifdef _DEBUG
     {"bot",             G_BotCommand,         qfalse},
 #endif
@@ -697,6 +699,14 @@ qboolean G_RemoveBotCommand(gentity_t *ent)
     totalnumbots = sv_numbots->integer - Q_min(numbots, sv_numbots->integer);
 
     gi.cvar_set("sv_numbots", va("%d", totalnumbots));
+    return qtrue;
+}
+
+qboolean G_BotLearnCommand(gentity_t *ent)
+{
+    if (!ent) {
+        BotLearn::Command();
+    }
     return qtrue;
 }
 

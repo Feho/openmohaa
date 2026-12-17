@@ -1,0 +1,314 @@
+#include "playerbot_learning_store.h"
+#include "playerbot_container.h"
+#include <cmath>
+#include <fstream>
+#include <numeric>
+
+namespace BotLearn
+{
+    using namespace BotRecording;
+    namespace fs = std::filesystem;
+
+    namespace
+    {
+        constexpr int ModelKind = 3;
+
+        bool Valid(float n)
+        {
+            return std::isfinite(n) && n >= 0 && n <= 1e10f;
+        }
+    } // namespace
+
+    std::string Encode(const Model& model)
+    {
+        if (model.buckets.size() > MaxBuckets || model.styles.size() > MaxStyles) {
+            return {};
+        }
+        Writer meta, rows, manifest;
+        meta.Put(model.rules, 8);
+        meta.Put(1, 1); // human observations only
+        manifest.Put(model.generation, 8);
+        manifest.Put(model.elapsed, 8);
+        manifest.Put(model.styles.size(), 1);
+        for (auto& style : model.styles) {
+            manifest.Put(style.sessions, 4);
+            for (auto v : style.mean) {
+                manifest.Float(v);
+            }
+        }
+        for (auto& [k, b] : model.buckets) {
+            rows.Put(k.family, 4);
+            rows.Put(k.weapon, 4);
+            rows.Put(int(k.phase), 1);
+            rows.Put(int(k.previous), 1);
+            rows.Put(int(k.history), 1);
+            rows.Put(k.range, 1);
+            rows.Put(k.pressure, 1);
+            rows.Put(k.style, 1);
+            rows.Put(b.sessions, 4);
+            rows.Float(b.squares);
+            rows.Float(b.quality);
+            rows.Float(b.bots);
+            for (auto v : b.total) {
+                rows.Float(v);
+            }
+            for (auto v : b.recent) {
+                rows.Float(v);
+            }
+        }
+        return WriteContainer(
+            ModelKind,
+            {
+                {1, 1,                              meta    },
+                {7, uint32_t(model.buckets.size()), rows    },
+                {9, 1,                              manifest}
+        }
+        );
+    }
+
+    bool Decode(std::string_view bytes, uint64_t rules, Model& result)
+    {
+        Sections sections {};
+        if (!rules || !OpenContainer(bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections)
+            || sections[1].count != 1 || sections[9].count != 1 || sections[7].count > MaxBuckets) {
+            return false;
+        }
+        Reader meta {sections[1].bytes}, rows {sections[7].bytes}, manifest {sections[9].bytes};
+        if (meta.Get(8) != rules || meta.Get(1) != 1 || !meta.Done()) {
+            return false;
+        }
+        Model model;
+        model.rules      = rules;
+        model.generation = manifest.Get(8);
+        model.elapsed    = manifest.Get(8);
+        size_t styles    = manifest.Get(1);
+        if (styles > MaxStyles || model.generation >= (1ull << 62) || model.elapsed >= (1ull << 62)) {
+            return false;
+        }
+        model.styles.resize(styles);
+        for (auto& c : model.styles) {
+            c.sessions = manifest.Get(4);
+            if (c.sessions < 3 || c.sessions > 1000000000) {
+                return false;
+            }
+            for (auto& v : c.mean) {
+                v = manifest.Float();
+                if (!Valid(v) || v > 1) {
+                    return false;
+                }
+            }
+        }
+        if (!manifest.Done()) {
+            return false;
+        }
+        for (size_t i = 0; i < sections[7].count; ++i) {
+            Key k;
+            k.family   = rows.Get(4);
+            k.weapon   = rows.Get(4);
+            k.phase    = Phase(rows.Get(1));
+            k.previous = Action(rows.Get(1));
+            k.history  = Action(rows.Get(1));
+            k.range    = rows.Get(1);
+            k.pressure = rows.Get(1);
+            k.style    = rows.Get(1);
+            if (k.phase >= Phase::Count || k.previous >= Action::Count || k.history >= Action::Count || k.range > 3
+                || k.pressure > 2 || k.style > styles || (k.style && model.styles[k.style - 1].sessions < 3)
+                || model.buckets.contains(k)) {
+                return false;
+            }
+            auto& b    = model.buckets[k];
+            b.sessions = rows.Get(4);
+            b.squares  = rows.Float();
+            b.quality  = rows.Float();
+            b.bots     = rows.Float();
+            for (auto& v : b.total) {
+                v = rows.Float();
+            }
+            for (auto& v : b.recent) {
+                v = rows.Float();
+            }
+            for (size_t j = 0; j < Actions; ++j) {
+                if (!Valid(b.total[j]) || !Valid(b.recent[j]) || b.recent[j] > b.total[j]) {
+                    return false;
+                }
+            }
+            float sum = std::accumulate(b.total.begin(), b.total.end(), 0.f);
+            if (!rows.ok || b.total[0] || !b.sessions || b.sessions > 1000000000 || !Valid(b.squares)
+                || !Valid(b.quality) || !Valid(b.bots) || sum <= 0 || sum > b.sessions * 4.001f
+                || b.squares < sum / 100000.f || b.squares > sum * 1.001f || b.quality > sum * 1.001f
+                || b.bots > sum * 1.001f) {
+                return false;
+            }
+        }
+        if (!rows.Done()) {
+            return false;
+        }
+        result = std::move(model);
+        return true;
+    }
+
+    Store::Store(fs::path directory, uint64_t key, uint64_t bytes)
+        : root(std::move(directory))
+        , prefix("model-" + std::to_string(key) + "-")
+        , rules(key)
+        , quota(bytes)
+    {}
+
+    bool Store::Fits(uint64_t bytes) const
+    {
+        std::error_code ec;
+        if (root.empty() || bytes > quota || fs::is_symlink(root, ec) || fs::is_symlink(root.parent_path(), ec)) {
+            return false;
+        }
+        if (!fs::exists(root, ec)) {
+            return !ec;
+        }
+        for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->is_symlink(ec) || ec) {
+                return false;
+            }
+            if (it->is_directory(ec)) {
+                continue;
+            }
+            auto size = it->file_size(ec);
+            if (ec || size > quota - bytes) {
+                return false;
+            }
+            bytes += size;
+        }
+        return !ec;
+    }
+
+    std::string Store::Read(std::string name) const
+    {
+        std::error_code ec;
+        auto            path = root / name;
+        if (root.empty() || fs::is_symlink(root.parent_path(), ec) || fs::is_symlink(root, ec)
+            || fs::is_symlink(path, ec) || !fs::is_regular_file(path, ec)) {
+            return {};
+        }
+        auto size = fs::file_size(path, ec);
+        if (ec || !size || size > MaxBytes) {
+            return {};
+        }
+        std::ifstream file(path, std::ios::binary);
+        std::string   bytes(size, 0);
+        if (!file.read(bytes.data(), size) || file.peek() != EOF) {
+            return {};
+        }
+        return bytes;
+    }
+
+    bool Store::Write(std::string name, std::string_view data) const
+    {
+        if (data.empty() || !Fits(data.size())) {
+            return false;
+        }
+        std::error_code ec;
+        fs::create_directories(root, ec);
+        if (ec) {
+            return false;
+        }
+        auto temp = name + ".new";
+        fs::remove(root / temp, ec);
+        if (ec) {
+            return false;
+        }
+        std::ofstream out(root / temp, std::ios::binary);
+        out.write(data.data(), data.size());
+        out.close();
+        if (!out || Read(temp) != data) {
+            fs::remove(root / temp, ec);
+            return false;
+        }
+        fs::rename(root / temp, root / name, ec);
+        return !ec;
+    }
+
+    bool Store::LoadSlot(int index, Model& model) const
+    {
+        auto name  = prefix + std::to_string(index);
+        auto bytes = Read(name + ".bhi");
+        if (bytes.size() < 24 || Read(name + ".commit") != bytes.substr(0, 24)) {
+            return false;
+        }
+        return Decode(bytes, rules, model) && model.generation;
+    }
+
+    bool Store::Load(Model& model, bool *invalid)
+    {
+        Model a, b;
+        bool  first = LoadSlot(0, a), second = LoadSlot(1, b);
+        if (invalid) {
+            std::error_code ec;
+            *invalid = !root.empty()
+                    && ((!first && fs::exists(root / (prefix + "0.commit"), ec))
+                        || (!second && fs::exists(root / (prefix + "1.commit"), ec)));
+        }
+        if (!first && !second) {
+            return false;
+        }
+        slot       = first && (!second || a.generation > b.generation) ? 0 : 1;
+        model      = std::move(slot ? b : a);
+        generation = model.generation;
+        return true;
+    }
+
+    bool Store::Previous(Model& model) const
+    {
+        return slot >= 0 && LoadSlot(1 - slot, model) && model.generation < generation;
+    }
+
+    bool Store::Publish(Model& model)
+    {
+        if (model.rules != rules) {
+            return false;
+        }
+        int   next = slot == 0 ? 1 : 0;
+        auto  name = prefix + std::to_string(next);
+        Model verified;
+        auto  original   = model.generation;
+        model.generation = generation + 1;
+        auto bytes       = Encode(model);
+        model.generation = original;
+        if (!Decode(bytes, rules, verified)) {
+            return false;
+        }
+        if (!Fits(bytes.size() + 24) || !Write(name + ".bhi", bytes) || !Decode(Read(name + ".bhi"), rules, verified)
+            || !Write(name + ".commit", bytes.substr(0, 24))) {
+            return false;
+        }
+        slot       = next;
+        generation = model.generation = verified.generation;
+        return true;
+    }
+
+    bool Store::Export(const Model& model) const
+    {
+        return model.rules == rules && Write("export.bhi", Encode(model));
+    }
+
+    bool Store::Import(Model& model) const
+    {
+        return Decode(Read("import.bhi"), rules, model);
+    }
+
+    bool Store::Frozen() const
+    {
+        std::error_code ec;
+        return !root.empty() && (fs::exists(root / "frozen", ec) || ec);
+    }
+
+    bool Store::Freeze(bool value) const
+    {
+        if (value) {
+            return Write("frozen", "1");
+        }
+        std::error_code ec;
+        if (root.empty() || fs::is_symlink(root, ec) || fs::is_symlink(root.parent_path(), ec)) {
+            return false;
+        }
+        fs::remove(root / "frozen", ec);
+        return !ec;
+    }
+} // namespace BotLearn

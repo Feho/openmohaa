@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "glb_local.h"
 #include "animate.h"
 #include "gamescript.h"
+#include "playerbot_combat_record.h"
 
 class ScriptMaster;
 
@@ -632,6 +633,7 @@ class TriggerLandmine : public TriggerEntity
 {
 public:
     CLASS_PROTOTYPE(TriggerLandmine);
+    BotCapture::Shot captureShot;
 
     TriggerLandmine();
     void Archive(Archiver& arc) override;

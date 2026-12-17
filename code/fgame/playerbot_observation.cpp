@@ -1,4 +1,5 @@
 #include "playerbot_observation.h"
+#include "playerbot_learning.h"
 #include "g_local.h"
 #include "g_phys.h"
 #include "g_bot.h"
@@ -7,11 +8,15 @@
 #include "weapon.h"
 #include "weaputils.h"
 #include "playerbot_recording.h"
+#include "trigger.h"
+#include <algorithm>
 #include <cmath>
 #include <bit>
 
 namespace BotCapture
 {
+    static void Release(size_t slot);
+
     namespace
     {
         static_assert(MAX_CLIENTS <= MaxActors);
@@ -36,17 +41,67 @@ namespace BotCapture
 
         bool Enabled()
         {
-            return g_gametype && g_gametype->integer != GT_SINGLE_PLAYER && g_bot_autorecord
+            return !BotLearn::Frozen() && g_gametype && g_gametype->integer != GT_SINGLE_PLAYER && g_bot_autorecord
                 && g_bot_autorecord->integer >= 1 && g_bot_autorecord->integer <= 3;
+        }
+
+        constexpr uint64_t Basis       = 14695981039346656037ull;
+        uint64_t           definitions = 0;
+        bool               logEvents   = false;
+
+        uint64_t Hash(uint64_t hash, std::string_view bytes)
+        {
+            for (unsigned char c : bytes) {
+                hash = (hash ^ c) * 1099511628211ull;
+            }
+            return hash * 1099511628211ull;
+        }
+
+        // Item indices depend on precache order. Keep variant IDs stable across maps.
+        int Variant(Weapon *weapon)
+        {
+            const char *model = weapon->getModel();
+            return model && *model ? int(Hash(Basis, model) & 0x7fffffff) : 0;
+        }
+
+        uint64_t Definitions()
+        {
+            std::vector<std::string> paths;
+            for (auto directory : {"models/weapons", "models/projectiles", "models/ammo", "models/items"}) {
+                int  count = 0;
+                auto files = gi.FS_ListFiles(directory, ".tik", qfalse, &count);
+                for (int i = 0; i < count; ++i) {
+                    paths.push_back(std::string(directory) + "/" + files[i]);
+                }
+                if (files) {
+                    gi.FS_FreeFileList(files);
+                }
+            }
+            std::sort(paths.begin(), paths.end());
+            uint64_t hash = Basis;
+            for (const auto& path : paths) {
+                void *data   = nullptr;
+                long  length = gi.FS_ReadFile(path.c_str(), &data, qtrue);
+                if (data) {
+                    if (length > 0) {
+                        hash = Hash(Hash(hash, path), {static_cast<char *>(data), size_t(length)});
+                    }
+                    gi.FS_FreeFile(data);
+                }
+            }
+            return hash;
         }
 
         Context CurrentContext()
         {
             const auto checksum = gi.Cvar_Find("sv_mapChecksum");
-            // Only gameplay values enter this map-local key.
-            uint64_t rules = 14695981039346656037ull;
-            for (const auto *value : {sv_runspeed, sv_gravity, g_realismmode, g_teamdamage}) {
-                rules ^= std::bit_cast<uint32_t>(value->value);
+            if (!definitions) {
+                definitions = Definitions();
+            }
+            uint64_t rules = (definitions ^ uint64_t(g_target_game)) * 1099511628211ull;
+            for (const auto *value :
+                 {sv_runspeed, sv_gravity, g_realismmode, g_teamdamage, dmflags, g_forcerespawn, g_gametype, sv_fps}) {
+                rules ^= value == dmflags ? uint32_t(value->integer) : std::bit_cast<uint32_t>(value->value);
                 rules *= 1099511628211ull;
             }
             return {
@@ -71,6 +126,9 @@ namespace BotCapture
             const Source source =
                 (player->edict->r.svFlags & SVF_BOT) || !G_IsPlayer(player->edict) ? Source::Bot : Source::Human;
             if (observer.player != player || recorder.Current(slot).source != source) {
+                if (observer.player) {
+                    Release(slot);
+                }
                 recorder.Bind(slot, source);
                 observer          = {};
                 observer.player   = player;
@@ -125,7 +183,7 @@ namespace BotCapture
             state.right       = cmd.rightmove;
             state.up          = cmd.upmove;
             if (auto w = p->GetActiveWeapon(WEAPON_MAIN)) {
-                state.weapon      = w->GetItemIndex();
+                state.weapon      = Variant(w);
                 state.weaponClass = w->GetWeaponClass();
                 state.clip        = w->ClipAmmo(FIRE_PRIMARY);
                 state.reserve     = w->AmmoAvailable(FIRE_PRIMARY);
@@ -239,7 +297,13 @@ namespace BotCapture
             }
             Actor target = Identify(victim), source = Identify(attacker);
             Shot  shot;
-            if (inflictor && inflictor->IsSubclassOfProjectile()) {
+            if (inflictor && inflictor->inheritsFrom(&TriggerLandmine::ClassInfo)) {
+                shot   = static_cast<TriggerLandmine *>(inflictor)->captureShot;
+                source = shot.owner;
+            } else if (cause == MOD_LANDMINE) {
+                // Script damage without the trigger cannot establish the placing connection.
+                source = {};
+            } else if (inflictor && inflictor->IsSubclassOfProjectile()) {
                 shot = static_cast<Projectile *>(inflictor)->captureShot;
                 if (!shot.id) {
                     source = {};
@@ -253,12 +317,56 @@ namespace BotCapture
 
     void Reset()
     {
-        recorder.Reset();
-        observers  = {};
+        // A policy pause invalidates evidence, but is still the same connection.
+        recorder.Reset(true);
+        for (auto& observer : observers) {
+            Observer fresh;
+            fresh.player   = observer.player;
+            fresh.team     = observer.team;
+            fresh.teleport = observer.teleport;
+            observer       = fresh;
+        }
         direct     = {};
         collecting = false;
         traces = samples = 0;
         first            = 0;
+    }
+
+    static void Drain(size_t limit = MaxWindows)
+    {
+        while (limit-- && !recorder.Ready().empty()) {
+            const auto& window = recorder.Ready().front();
+            Inspect(window);
+            BotLearn::Observe(window);
+            recorder.Pop();
+        }
+    }
+
+    static void Release(size_t slot)
+    {
+        auto actor = recorder.Current(slot);
+        recorder.Disconnect(slot);
+        if (actor.source == Source::Human) {
+            Drain();
+            BotLearn::Disconnect(actor.key);
+        }
+        observers[slot] = {};
+    }
+
+    void Shutdown()
+    {
+        if (collecting && Enabled()) {
+            Drain();
+            for (size_t i = 0; i < MaxActors; ++i) {
+                Release(i);
+            }
+        }
+        BotLearn::Shutdown();
+        Reset();
+        recorder.Reset();
+        observers   = {};
+        definitions = 0;
+        logEvents   = false;
     }
 
     void Disconnect(Player *p)
@@ -266,8 +374,7 @@ namespace BotCapture
         if (p->entnum < 0 || p->entnum >= MAX_CLIENTS || observers[p->entnum].player != p) {
             return;
         }
-        recorder.Disconnect(p->entnum);
-        observers[p->entnum] = {};
+        Release(p->entnum);
     }
 
     void Boundary(Player *p)
@@ -285,23 +392,33 @@ namespace BotCapture
 
     void Frame()
     {
+        if (!g_gametype || g_gametype->integer == GT_SINGLE_PLAYER) {
+            return;
+        }
+        auto context = CurrentContext();
+        if (collecting && Enabled() && BotLearn::Rules() != context.rules) {
+            recorder.SetContext(context);
+            Drain();
+        }
+        BotLearn::Frame(context.rules, level.inttime, Enabled());
         if (!Enabled()) {
             if (collecting) {
                 Reset();
             }
             return;
         }
+        recorder.SetContext(context);
         collecting = true;
-        recorder.SetContext(CurrentContext());
+
         recorder.Advance(level.inttime);
+        Drain(2);
         int budget = 24;
         for (int i = 0; i < game.maxclients; i++) {
             const int slot   = (first + i) % game.maxclients;
             auto     *entity = g_entities[slot].entity;
             if (!entity || !entity->IsSubclassOfPlayer() || !entity->client) {
                 if (observers[slot].player) {
-                    recorder.Disconnect(slot);
-                    observers[slot] = {};
+                    Release(slot);
                 }
                 continue;
             }
@@ -389,7 +506,7 @@ namespace BotCapture
         if (self.source == Source::Human && !Controlled(static_cast<Player *>(owner))) {
             return {};
         }
-        return recorder.Fire(level.inttime, self, weapon->GetItemIndex(), projectile);
+        return recorder.Fire(level.inttime, self, Variant(weapon), projectile);
     }
 
     DirectAttack::DirectAttack(Entity *owner, Weapon *weapon)
@@ -477,6 +594,57 @@ namespace BotCapture
                 recorder.Observe(self, event, {});
                 event.owned = false;
             }
+        }
+    }
+
+    void Events(bool enabled)
+    {
+        logEvents = enabled;
+        gi.Printf("botseq events %s\n", enabled ? "on" : "off");
+    }
+
+    void Inspect(const Window& window)
+    {
+        if (!logEvents) {
+            return;
+        }
+        static constexpr const char *names[] = {
+            "sample",
+            "command",
+            "contact",
+            "sound",
+            "switch",
+            "reload",
+            "shot",
+            "projectile",
+            "impact",
+            "damage",
+            "death",
+            "objective"
+        };
+        gi.Printf("capture window end=%d actors=%u\n", int(window.end), unsigned(window.actors.size()));
+        for (auto& r : window.records) {
+            if (r.kind == Kind::Sample || !r.owned) {
+                continue;
+            }
+            gi.Printf(
+                "capture %d.%u %s %u->%u weapon=%d clip=%d reload=%d pressed=%u visible=%u/%u attack=%llu damage=%.1f "
+                "cause=%d\n",
+                r.time,
+                r.order,
+                names[int(r.kind)],
+                r.source,
+                r.target,
+                r.state.weapon,
+                r.state.clip,
+                r.state.reloading,
+                r.state.pressed,
+                r.cue.visible,
+                r.cue.checked,
+                (unsigned long long)r.attack,
+                r.damage,
+                r.cause
+            );
         }
     }
 

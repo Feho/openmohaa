@@ -1876,7 +1876,7 @@ void PlaceLandmine(const Vector& origin, Entity *owner, const str& model, Weapon
         }
     }
 
-    BotCapture::Fire(owner, weap, false);
+    trigger->captureShot = BotCapture::Fire(owner, weap, false);
     trigger->NewAnim("idle");
 
     if (g_gametype->integer == GT_SINGLE_PLAYER) {
