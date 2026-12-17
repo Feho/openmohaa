@@ -92,6 +92,7 @@ all:
 
 # Run CTest, printing details only for failures. Pass extra CTest options after `--`.
 test +args="":
+    @if grep -q "^BUILD_TESTING:BOOL=ON" "{{build_dir}}/CMakeCache.txt"; then just build test_bot_recording; fi
     ctest --test-dir "{{build_dir}}" --output-on-failure {{args}}
 
 # Build the game module, run tests, and check the patch for whitespace errors.

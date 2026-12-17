@@ -768,7 +768,7 @@ void CVAR_Init(void)
     g_bot_debug_tactical_spots   = gi.Cvar_Get("g_bot_debug_tactical_spots", "0", 0);
     g_bot_investigate_max        = gi.Cvar_Get("g_bot_investigate_max", "2", 0);
     g_bot_investigate_radius     = gi.Cvar_Get("g_bot_investigate_radius", "2048", 0);
-    // 1: bots look around like the recorded clips in bots/sequences, 0: always the scripted sweep
+    // 1: bots look around like the recorded clips in bots/learning, 0: always the scripted sweep
     g_bot_look_clips             = gi.Cvar_Get("g_bot_look_clips", "1", 0);
     // 1: running bots look aside like players do, 0: the older glances at points of interest
     g_bot_run_gaze               = gi.Cvar_Get("g_bot_run_gaze", "1", 0);

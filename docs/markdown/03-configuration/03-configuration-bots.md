@@ -154,13 +154,13 @@ The minimum delay between instant messages.
 
 #### Description
 
-Records how a player moves (walking, crouching, jumping, leaning, looking around) and makes a bot reproduce it. Shooting and using things are not recorded.
+Records how a player moves (walking, crouching, jumping, leaning, looking around) and makes a bot reproduce it. Recordings retain button states and press and release edges. Playback uses the movement and view track and does not replay attacks.
 
 #### Usage
 
 - `botseq record [name] [player]`: Starts recording. The same command stops and saves. Without a name, the take is called `take_001`, `take_002` and so on. An existing take is never overwritten.
 - `botseq cancel [player]`: Stops recording without saving.
-- `botseq list`: Lists the takes of the current map.
+- `botseq list`: Shows each take’s duration, team, starting weapon, human or bot source and manual or automatic capture mode.
 - `botseq play <name|last> [bot] [live]`: A bot walks to the start point, then plays the take. Without a bot name or client number, the nearest one is used. The bot ignores enemies, unless `live` is given: it then stops playing when it sees an enemy, gets hurt or is near a grenade.
 - `botseq stop [bot]`: Stops the playback.
 
@@ -177,4 +177,7 @@ bind F5 "botseq record"
 - A take lasts up to 60 seconds. Recording is cancelled when the player dies, changes team, teleports, or uses a ladder, a vehicle or a turret.
 - Players are obstacles for the bot: step away from the recorded path before watching the playback.
 - When the playback ends, the distance between the bot and the recorded path is printed.
-- Takes are text files in `main/bots/sequences/<map>/<name>.seq`, in the home directory of the server.
+- The server writes binary takes to `main/bots/learning/<map>/<name>.bhi` under its home directory. Legacy `.seq` files are ignored and left in place.
+- Takes retain the map, team, starting weapon, frame interval, source and capture mode, timed positions, view angles, movement, stance, ground state, lean, buttons and attack or damage marks. They omit player names and connection identifiers. Trajectories can still identify players.
+- `g_bot_autorecord` defaults to 0 (off). Set it to 1 for humans or 2 to include bots for diagnostics. Automatic takes last up to 25 seconds. The server discards takes under 8 seconds or 256 horizontal units of travel. At `g_bot_autorecord_max` (default 300 per map, range 1–999), the server favors distinct routes. With one slot it keeps the newest eligible take. Lowering the cap does not delete existing files.
+- Automatic recordings share the rotation pool. Manual takes remain until removed by the operator. Only automatic human recordings supply autonomous patrols and look clips. Use `botseq play` for explicit playback of diagnostic recordings.

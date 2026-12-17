@@ -57,7 +57,7 @@ static constexpr float BOT_RUN_OFF_PATH = 20.0f;
 // Bot runs shorter than this are left out of the comparison
 static constexpr int BOT_RUN_MIN_MEASURED_MS = 1000;
 
-// Take folders: bots/sequences/<dm|obj|...>/<map>
+// Take folders: bots/learning/<dm|obj|...>/<map>
 static constexpr int BOT_LOOK_MAX_DEPTH = 3;
 
 static float AngularSpeed(const BotLookPoint& from, const BotLookPoint& to)
@@ -671,14 +671,11 @@ void BotLookClips::AddBotLookAround(BotLookKind kind, const std::vector<BotLookP
 void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<str>& paths)
 {
     int    numFiles = 0;
-    char **files    = gi.FS_ListFiles(directory, ".seq", qfalse, &numFiles);
+    char **files    = gi.FS_ListFiles(directory, ".bhi", qfalse, &numFiles);
 
     if (files) {
         for (int i = 0; i < numFiles; i++) {
-            // Generated takes repeat stretches of the recorded ones
-            if (!BotSequenceManager::IsGeneratedName(files[i])) {
-                paths.push_back(directory + "/" + files[i]);
-            }
+            paths.push_back(directory + "/" + files[i]);
         }
         gi.FS_FreeFileList(files);
     }
@@ -694,7 +691,7 @@ void BotLookClips::ListTakeFiles(const str& directory, int depth, std::vector<st
 
     std::vector<str> subdirs;
     for (int i = 0; i < numFiles; i++) {
-        if (dirs[i][0] && dirs[i][0] != '.') {
+        if (BotRecording::ValidMap(dirs[i])) {
             subdirs.push_back(directory + "/" + dirs[i]);
         }
     }
@@ -722,7 +719,7 @@ void BotLookClips::Refresh()
     m_numBadTakes = 0;
 
     std::vector<str> paths;
-    ListTakeFiles("bots/sequences", 0, paths);
+    ListTakeFiles("bots/learning", 0, paths);
     std::sort(paths.begin(), paths.end(), [](const str& a, const str& b) { return str::icmp(a, b) < 0; });
 
     for (const str& path : paths) {
@@ -736,6 +733,9 @@ void BotLookClips::Refresh()
             continue;
         }
 
+        if (take->bot || !take->automatic) {
+            continue;
+        }
         CutClips(*take, path, m_clips);
 
         std::vector<BotRunPoint> run;
@@ -861,7 +861,7 @@ void BotLookClips::PrintReport(const BotSequenceCaller& caller)
 
     if (m_clips.empty()) {
         caller.Print(
-            "no look-around clips in %d take(s) under bots/sequences (%d unreadable). A clip needs the player to stand "
+            "no look-around clips in %d take(s) under bots/learning (%d unreadable). A clip needs the player to stand "
             "still for %.1f s or more while turning through %.0f degrees or more",
             m_numTakes,
             m_numBadTakes,

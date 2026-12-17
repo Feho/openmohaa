@@ -48,6 +48,10 @@ void BotPatrolTakes::Refresh()
             continue;
         }
 
+        if (file->bot || !file->automatic) {
+            continue;
+        }
+
         // Without the shots and hits, which do not replay well without an enemy
         for (const auto& piece : BotSequenceForReplay(file)) {
             const str& name = piece->name;

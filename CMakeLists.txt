@@ -85,3 +85,9 @@ include(launcher)
 
 include(post_configure)
 #include(installer)
+
+if(BUILD_TESTING)
+    add_executable(test_bot_recording tests/bot_recording/test.cpp code/fgame/playerbot_recording.cpp)
+    target_include_directories(test_bot_recording PRIVATE code/fgame)
+    add_test(NAME bot_recording COMMAND test_bot_recording "${CMAKE_SOURCE_DIR}/tests/bot_recording/jump.bhi")
+endif()

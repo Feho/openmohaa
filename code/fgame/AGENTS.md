@@ -13,12 +13,11 @@ The active bot system lives primarily in:
 - `playerbot_strategy.h` / `playerbot_strategy.cpp`: strategy helpers layered on top of controller state.
 - `playerbot_profile.h` / `playerbot_profile.cpp`: `BotProfile` and `BotProfileManager` — per-bot behavioral parameters loaded from `main/bots/profiles/*.cfg`.
 - `playerbot_tactical_memory.h` / `playerbot_tactical_memory.cpp`: `BotTacticalMemory` — overwatch spot storage and scoring, shared across both teams per map.
-- `playerbot_sequence.h` / `playerbot_sequence.cpp`: recorded sequences — `BotSequenceManager` (recorder, `.seq` files, `botseq` command) and `BotSequencePlayback` (track following, executed through `BotTacticalMode::Sequence`).
+- `playerbot_sequence.h` / `playerbot_sequence.cpp`: recorded sequences — `BotSequenceManager` (recorder, `.bhi` files, `botseq` command) and `BotSequencePlayback` (track following, executed through `BotTacticalMode::Sequence`).
 - `playerbot_patrol_takes.h` / `playerbot_patrol_takes.cpp`: `BotPatrolTakes` — the takes of the current map that idle bots play on their own (`g_bot_patrol_take_chance`, `g_bot_patrol_take_distance`), with occupancy, rest time and failure drops.
 - `playerbot_look_clips.h` / `playerbot_look_clips.cpp`: `BotLookClips` — look-around clips cut from the takes of every map (bot stands still, turns through 45° or more), and the turn/hold measures that compare bot look-arounds with them (`botseq lookclips`).
-- `playerbot_take_generator.h` / `playerbot_take_generator.cpp`: `BotTakeGenerator` — new takes spliced from the recorded takes of a map where their tracks meet (`botseq generate`), saved as `gen_NNN`. Generated takes are never spliced again and give no look-around clips.
-- `playerbot_take_synth.h` / `playerbot_take_synth.cpp`: `BotTakeStyle` — takes on routes that bots walk on patrol, with timing, pauses, view, lean and stance copied in 3 s pieces from the recorded takes of every map (`botseq synthesize`), saved as `syn_NNN`. The route recording itself lives in `BotSequenceManager`.
-- Automatic takes (`g_bot_autorecord`): `BotSequenceManager` records players on its own as `rec_NNN` takes of up to 25 s, keeps at most `g_bot_autorecord_max` per map by overwriting the most redundant one, and marks shots and hits (`mark` lines, file version 2). `BotSequenceForReplay` cuts `g_bot_take_mark_margin` ms around marks into pieces named `name-N` for patrols, `generate` and `synthesize`.
+- `playerbot_recording.*` owns the BHI1 container and sequence codec. The golden fixture is `tests/bot_recording/jump.bhi`. Change the schema version for incompatible changes.
+- Automatic takes (`g_bot_autorecord`) last up to 25 s. The manager rotates `rec_NNN` files by route diversity at `g_bot_autorecord_max` per map. Only automatic human takes feed patrols and look clips. `BotSequenceForReplay` removes `g_bot_take_mark_margin` ms around attack and damage marks for patrols.
 - `playerbot_master.cpp`: controller manager ownership and ticking.
 - `g_bot.cpp` / `g_bot.h`: bot creation, restoration, removal, and game-facing glue.
 
