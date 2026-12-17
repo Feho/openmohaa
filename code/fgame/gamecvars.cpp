@@ -321,6 +321,9 @@ cvar_t *g_bot_look_clips;
 cvar_t *g_bot_run_gaze;
 cvar_t *g_bot_patrol_take_chance;
 cvar_t *g_bot_patrol_take_resume;
+cvar_t *g_bot_autorecord;
+cvar_t *g_bot_autorecord_max;
+cvar_t *g_bot_take_mark_margin;
 cvar_t *g_bot_patrol_take_distance;
 cvar_t *g_bot_profile_override;
 
@@ -772,6 +775,13 @@ void CVAR_Init(void)
     g_bot_patrol_take_chance     = gi.Cvar_Get("g_bot_patrol_take_chance", "0.33", 0);
     // 1: a bot rejoins its patrol take after a short fight nearby, 0: the take ends with the fight
     g_bot_patrol_take_resume     = gi.Cvar_Get("g_bot_patrol_take_resume", "1", 0);
+    // 1: the human players are recorded in takes of 25 s on their own (rec_NNN), without their names.
+    // 2: the bots too, to test it
+    g_bot_autorecord             = gi.Cvar_Get("g_bot_autorecord", "0", 0);
+    // Recorded takes kept per map. Past it, a new take replaces the one most like the others.
+    g_bot_autorecord_max         = gi.Cvar_Get("g_bot_autorecord_max", "300", 0);
+    // Milliseconds around a shot or a hit left out of a take when it is replayed, 0 keeps everything
+    g_bot_take_mark_margin       = gi.Cvar_Get("g_bot_take_mark_margin", "1500", 0);
     g_bot_patrol_take_distance   = gi.Cvar_Get("g_bot_patrol_take_distance", "1536", 0);
     g_bot_profile_override       = gi.Cvar_Get("g_bot_profile_override", "", 0);
 

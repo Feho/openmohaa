@@ -508,17 +508,24 @@ float BotTakeGenerator::TravelXY(const BotSequence& take)
     return travel;
 }
 
+float BotTakeGenerator::OutlineDistance(const Outline& a, const Outline& b)
+{
+    const size_t count = Q_min(a.size(), b.size());
+    float        sum   = 0.0f;
+
+    for (size_t i = 0; i < count; i++) {
+        sum += (a[i] - b[i]).length();
+    }
+
+    return count ? sum / count : 0.0f;
+}
+
 bool BotTakeGenerator::IsNew(const BotSequence& take, Outline& outline) const
 {
     outline = MakeOutline(take);
 
     for (const Outline& other : m_existing) {
-        float sum = 0.0f;
-
-        for (int i = 0; i < BOT_TAKEGEN_OUTLINE_POINTS; i++) {
-            sum += (outline[i] - other[i]).length();
-        }
-        if (sum / BOT_TAKEGEN_OUTLINE_POINTS < BOT_TAKEGEN_SAME_OUTLINE) {
+        if (OutlineDistance(outline, other) < BOT_TAKEGEN_SAME_OUTLINE) {
             return false;
         }
     }

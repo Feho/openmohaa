@@ -29,6 +29,12 @@ public:
 
     size_t CountLinks() const;
 
+    // Points spread by distance over the track of a take, to compare takes with each other
+    using Outline = std::vector<Vector>;
+    static Outline MakeOutline(const BotSequence& take);
+    // Average distance between the points of two outlines
+    static float OutlineDistance(const Outline& a, const Outline& b);
+
     // Fills take with a new take that is not too close to the sources, the others, or the takes made
     // before, and within the limits of a take file. description tells which pieces it is made of.
     // False when no new take was found.
@@ -46,8 +52,6 @@ private:
         int last  = 0;
     };
 
-    // Samples spread over the track of a take, to compare takes with each other
-    using Outline = std::vector<Vector>;
 
     struct Source {
         std::shared_ptr<const BotSequence> take;
@@ -68,7 +72,6 @@ private:
     bool IsNew(const BotSequence& take, Outline& outline) const;
 
     static void    TurnKeys(BotSequenceSample& sample, float degrees);
-    static Outline MakeOutline(const BotSequence& take);
     static float   TravelXY(const BotSequence& take);
 
 private:

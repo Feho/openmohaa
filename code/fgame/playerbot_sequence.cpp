@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cfloat>
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
@@ -25,7 +26,8 @@ extern float pm_backspeed;
 
 // Recorded sequence tuning. Distances are in world units, speeds in units per second, times in milliseconds.
 
-static constexpr int BOT_SEQ_FILE_VERSION = 1;
+// Version 2 adds the fire and damage marks. A take without them is still written as version 1.
+static constexpr int BOT_SEQ_FILE_VERSION = 2;
 static constexpr int BOT_SEQ_MAX_MS       = 60000;
 // Takes shorter than this hold nothing to play
 static constexpr int BOT_SEQ_MIN_MS = 200;
@@ -48,6 +50,14 @@ static constexpr float  BOT_SEQ_MAX_COORD   = MAX_MAP_BOUNDS * 2;
 
 // Takes made by botseq generate. They are not spliced again.
 static constexpr const char *BOT_SEQ_GENERATED_PREFIX = "gen_";
+// Takes recorded on their own from the players, see g_bot_autorecord
+static constexpr const char *BOT_SEQ_AUTO_PREFIX = "rec_";
+static constexpr int         BOT_SEQ_AUTO_MIN_MS = 8000;
+static constexpr float       BOT_SEQ_AUTO_TRAVEL = 256.0f;
+static constexpr int         BOT_SEQ_AUTO_MAX_MS = 25000;
+// Pieces of a take between marks shorter than this are not replayed
+static constexpr int BOT_SEQ_MARK_MIN_PIECE_MS = 5000;
+
 // Takes made by botseq synthesize on routes walked by bots
 static constexpr const char *BOT_SEQ_SYNTH_PREFIX = "syn_";
 // A route ends after this time or when the bot stops walking on its own, and is kept from this length
@@ -1108,6 +1118,25 @@ static bool ParseSequence(const std::string& text, BotSequence& sequence, str& e
             if (ok) {
                 sequence.samples.push_back(sample);
             }
+        } else if (key == "mark") {
+            // Marks follow the samples and name one by its time
+            int time = 0;
+
+            ok = version >= 2 && words.size() == 3 && (words[2] == "fire" || words[2] == "hurt")
+              && ParseInt(words[1], 0, BOT_SEQ_MAX_MS + BOT_SEQ_MAX_GAP_MS, time);
+            if (ok) {
+                const auto it = std::lower_bound(
+                    sequence.samples.begin(),
+                    sequence.samples.end(),
+                    time,
+                    [](const BotSequenceSample& s, int t) { return s.time < t; }
+                );
+
+                ok = it != sequence.samples.end() && it->time == time;
+                if (ok) {
+                    it->marks |= words[2] == "fire" ? BOT_SEQ_MARK_FIRE : BOT_SEQ_MARK_HURT;
+                }
+            }
         } else if (key == "end") {
             ok = ended = words.size() == 1;
         } else if (key == "map" && words.size() == 2) {
@@ -1157,7 +1186,11 @@ static std::string WriteSequence(const BotSequence& sequence)
         text += line;
     };
 
-    append("version %d\n", BOT_SEQ_FILE_VERSION);
+    const bool marked = std::any_of(
+        sequence.samples.begin(), sequence.samples.end(), [](const BotSequenceSample& s) { return s.marks != 0; }
+    );
+
+    append("version %d\n", marked ? BOT_SEQ_FILE_VERSION : 1);
     append("map %s\n", sequence.map.c_str());
     append("interval %d\n", sequence.interval);
     append("team %s\n", sequence.team.c_str());
@@ -1183,6 +1216,15 @@ static std::string WriteSequence(const BotSequence& sequence)
             GetStanceName(sample.stance),
             sample.onGround ? "ground" : "air"
         );
+    }
+
+    for (const BotSequenceSample& sample : sequence.samples) {
+        if (sample.marks & BOT_SEQ_MARK_FIRE) {
+            append("mark %d fire\n", sample.time);
+        }
+        if (sample.marks & BOT_SEQ_MARK_HURT) {
+            append("mark %d hurt\n", sample.time);
+        }
     }
 
     text += "end\n";
@@ -1394,6 +1436,8 @@ void BotSequenceManager::Cleanup()
         CancelRecording(0, "the map is ending");
     }
 
+    m_autoTakes.clear();
+    m_autoLoaded = false;
     StopSynthesis();
 }
 
@@ -1411,6 +1455,7 @@ void BotSequenceManager::NoticeUsercmd(const Player *player, const usercmd_t& cm
     if (GetLean(cmd.buttons)) {
         recording.tappedLean = GetLean(cmd.buttons);
     }
+    recording.tappedFire |= (cmd.buttons & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT)) != 0;
 }
 
 void BotSequenceManager::Frame()
@@ -1419,13 +1464,21 @@ void BotSequenceManager::Frame()
         const char *cancelReason = nullptr;
 
         if (!AddSample(m_recordings[i], cancelReason)) {
-            CancelRecording(i, cancelReason);
+            if (m_recordings[i].automatic) {
+                // A death or a team change ends the take, what came before is kept
+                FinishAutoRecording(i);
+            } else {
+                CancelRecording(i, cancelReason);
+            }
+        } else if (m_recordings[i].automatic && m_recordings[i].sequence.Duration() >= BOT_SEQ_AUTO_MAX_MS) {
+            FinishAutoRecording(i);
         } else if (m_recordings[i].sequence.Duration() >= BOT_SEQ_MAX_MS
                    || m_recordings[i].sequence.samples.size() >= BOT_SEQ_MAX_SAMPLES) {
             FinishRecording(i, "time limit reached, ");
         }
     }
 
+    StartAutoRecordings();
     AdvanceSynthesis();
 }
 
@@ -1506,6 +1559,15 @@ bool BotSequenceManager::AddSample(Recording& recording, const char *& cancelRea
     recording.tappedJump = false;
     recording.tappedDuck = false;
     recording.tappedLean = 0;
+
+    if (recording.tappedFire) {
+        sample.marks |= BOT_SEQ_MARK_FIRE;
+    }
+    if (player->health < recording.lastHealth) {
+        sample.marks |= BOT_SEQ_MARK_HURT;
+    }
+    recording.tappedFire = false;
+    recording.lastHealth = player->health;
 
     if (!samples.empty() && !IsPlausibleStep(samples.back(), sample)) {
         cancelReason = "the player was teleported";
@@ -1744,12 +1806,13 @@ void BotSequenceManager::CommandRecord(const BotSequenceCaller& caller)
             "this name cannot be used, take up to %d of these characters: A-Z a-z 0-9 _ -", (int)BOT_SEQ_NAME_MAX
         );
         return;
-    } else if (IsGeneratedName(name)) {
-        // Takes with this prefix are treated as generated ones
+    } else if (IsGeneratedName(name) || !Q_stricmpn(name, BOT_SEQ_AUTO_PREFIX, strlen(BOT_SEQ_AUTO_PREFIX))) {
+        // Takes with these prefixes are made, or replaced, on their own
         caller.Print(
-            "names starting with '%s' or '%s' are kept for generated takes",
+            "names starting with '%s', '%s' or '%s' are kept for the takes made on their own",
             BOT_SEQ_GENERATED_PREFIX,
-            BOT_SEQ_SYNTH_PREFIX
+            BOT_SEQ_SYNTH_PREFIX,
+            BOT_SEQ_AUTO_PREFIX
         );
         return;
     } else if (FindSequenceFile(name, existing)
@@ -1762,21 +1825,7 @@ void BotSequenceManager::CommandRecord(const BotSequenceCaller& caller)
         return;
     }
 
-    Recording recording;
-    Weapon   *weapon = player->GetActiveWeapon(WEAPON_MAIN);
-
-    recording.player            = player;
-    recording.playerName        = player->client->pers.netname;
-    recording.caller            = caller;
-    recording.team              = player->GetTeam();
-    recording.sequence.name     = name;
-    recording.sequence.map      = GetSequenceMap();
-    recording.sequence.team     = player->GetTeam() == TEAM_AXIS   ? "axis"
-                                : player->GetTeam() == TEAM_ALLIES ? "allies"
-                                                                   : "ffa";
-    recording.sequence.weapon   = weapon ? weapon->getName() : str("none");
-    recording.sequence.interval = Q_max(1, level.intframetime);
-    m_recordings.push_back(std::move(recording));
+    StartRecording(player, name, caller, false);
 
     caller.Print(
         "recording '%s' of %s, %d s at most. Use botseq record again to stop and save",
@@ -1984,7 +2033,9 @@ void BotSequenceManager::CommandGenerate(const BotSequenceCaller& caller)
         if (IsGeneratedName(name)) {
             generated.push_back(take);
         } else {
-            sources.push_back(take);
+            for (const auto& piece : BotSequenceForReplay(take)) {
+                sources.push_back(piece);
+            }
         }
     }
 
@@ -2071,7 +2122,8 @@ void BotSequenceManager::CommandSynthesize(const BotSequenceCaller& caller)
         const auto take = LoadSequenceFile(path, error);
 
         if (take) {
-            takes.push_back(take);
+            const auto pieces = BotSequenceForReplay(take);
+            takes.insert(takes.end(), pieces.begin(), pieces.end());
         }
     }
 
@@ -2236,4 +2288,238 @@ void BotSequenceManager::FinishRoute(const Route& route)
         StopSynthesis();
         m_synthCaller.Print("synthesis done");
     }
+}
+
+void BotSequenceManager::StartRecording(
+    Player *player, const str& name, const BotSequenceCaller& caller, bool automatic
+)
+{
+    Recording recording;
+    Weapon   *weapon = player->GetActiveWeapon(WEAPON_MAIN);
+
+    recording.player            = player;
+    recording.playerName        = player->client->pers.netname;
+    recording.caller            = caller;
+    recording.team              = player->GetTeam();
+    recording.automatic         = automatic;
+    recording.lastHealth        = player->health;
+    recording.sequence.name     = name;
+    recording.sequence.map      = GetSequenceMap();
+    recording.sequence.team     = player->GetTeam() == TEAM_AXIS   ? "axis"
+                                : player->GetTeam() == TEAM_ALLIES ? "allies"
+                                                                   : "ffa";
+    recording.sequence.weapon   = weapon ? weapon->getName() : str("none");
+    recording.sequence.interval = Q_max(1, level.intframetime);
+    m_recordings.push_back(std::move(recording));
+}
+
+void BotSequenceManager::StartAutoRecordings()
+{
+    if (!g_bot_autorecord->integer) {
+        return;
+    }
+
+    for (int i = 0; i < game.maxclients; i++) {
+        gentity_t *ent = &g_entities[i];
+
+        // 2 records the bots too, to test it without players
+        if (!ent->inuse || !ent->client || !ent->entity || !ent->entity->IsSubclassOfPlayer()
+            || ((ent->r.svFlags & SVF_BOT) && g_bot_autorecord->integer != 2)) {
+            continue;
+        }
+
+        Player *player = static_cast<Player *>(ent->entity);
+        if (FindRecording(player) >= 0 || GetRecordObstacle(player)) {
+            continue;
+        }
+
+        // Named when saved. Nothing in the take tells who the player was.
+        StartRecording(player, "", BotSequenceCaller::Quiet(), true);
+    }
+}
+
+void BotSequenceManager::FinishAutoRecording(int index)
+{
+    Recording    recording = std::move(m_recordings[index]);
+    BotSequence& take      = recording.sequence;
+
+    m_recordings.erase(m_recordings.begin() + index);
+
+    if (take.samples.size() < 2) {
+        return;
+    }
+
+    TrimIdle(take);
+
+    float travel = 0.0f;
+    for (size_t i = 1; i < take.samples.size(); i++) {
+        travel += (take.samples[i].origin - take.samples[i - 1].origin).lengthXY();
+    }
+
+    // Too short, or a player standing still the whole time
+    if (take.Duration() < BOT_SEQ_AUTO_MIN_MS || travel < BOT_SEQ_AUTO_TRAVEL) {
+        return;
+    }
+
+    int replaced = -1;
+    take.name    = FindAutoName(take, replaced);
+    if (!take.name.length()) {
+        recording.caller.Print("automatic take left out: it goes where the others already go");
+        return;
+    }
+
+    str path;
+    if (!SaveSequence(take, path)) {
+        recording.caller.Print("automatic take could not be saved to %s", path.c_str());
+        return;
+    }
+
+    // The take is used from the next map load, as reloading every take each time would cost too much
+    AutoTake entry;
+    entry.name    = take.name;
+    entry.outline = BotTakeGenerator::MakeOutline(take);
+    if (replaced >= 0) {
+        m_autoTakes[replaced] = std::move(entry);
+    } else {
+        m_autoTakes.push_back(std::move(entry));
+    }
+
+    recording.caller.Print(
+        "automatic take '%s' saved: %.1f s%s",
+        take.name.c_str(),
+        take.Duration() / 1000.0f,
+        replaced >= 0 ? ", replacing it" : ""
+    );
+}
+
+// A new name while there is room. Then the name of the take that goes where others already go the
+// most, which the new take replaces, unless the new take itself is the one that adds the least.
+str BotSequenceManager::FindAutoName(const BotSequence& take, int& replaced)
+{
+    replaced = -1;
+
+    if (!m_autoLoaded || m_autoMap != GetSequenceMap()) {
+        m_autoTakes.clear();
+        m_autoMap    = GetSequenceMap();
+        m_autoLoaded = true;
+
+        for (const str& name : ListSequences()) {
+            str error;
+
+            if (Q_stricmpn(name, BOT_SEQ_AUTO_PREFIX, strlen(BOT_SEQ_AUTO_PREFIX))) {
+                continue;
+            }
+
+            const auto existing = LoadSequence(name, error);
+            if (existing) {
+                m_autoTakes.push_back({name, BotTakeGenerator::MakeOutline(*existing)});
+            }
+        }
+    }
+
+    const int maxTakes = Q_clamp_int(g_bot_autorecord_max->integer, 1, BOT_SEQ_AUTO_NAMES);
+    if ((int)m_autoTakes.size() < maxTakes) {
+        return GetAutoName(BOT_SEQ_AUTO_PREFIX);
+    }
+
+    const BotTakeGenerator::Outline outline = BotTakeGenerator::MakeOutline(take);
+
+    // How close each take is to its nearest other, the new one counted
+    const auto nearest = [&](const BotTakeGenerator::Outline& own, int skip)
+    {
+        float best = BotTakeGenerator::OutlineDistance(own, outline);
+        for (int i = 0; i < (int)m_autoTakes.size(); i++) {
+            if (i != skip) {
+                best = Q_min(best, BotTakeGenerator::OutlineDistance(own, m_autoTakes[i].outline));
+            }
+        }
+        return best;
+    };
+
+    float newNearest = FLT_MAX;
+    for (const AutoTake& existing : m_autoTakes) {
+        newNearest = Q_min(newNearest, BotTakeGenerator::OutlineDistance(outline, existing.outline));
+    }
+
+    float mostRedundant = newNearest;
+    for (int i = 0; i < (int)m_autoTakes.size(); i++) {
+        const float distance = nearest(m_autoTakes[i].outline, i);
+
+        if (distance < mostRedundant) {
+            mostRedundant = distance;
+            replaced      = i;
+        }
+    }
+
+    return replaced >= 0 ? m_autoTakes[replaced].name : str();
+}
+
+std::vector<std::shared_ptr<const BotSequence>>
+BotSequenceWithoutMarks(const std::shared_ptr<const BotSequence>& take, int marginMs, int minMs)
+{
+    const std::vector<BotSequenceSample>& samples = take->samples;
+
+    std::vector<int> markTimes;
+    for (const BotSequenceSample& sample : samples) {
+        if (sample.marks) {
+            markTimes.push_back(sample.time);
+        }
+    }
+
+    if (markTimes.empty() || marginMs <= 0) {
+        return {take};
+    }
+
+    std::vector<std::shared_ptr<const BotSequence>> pieces;
+    std::shared_ptr<BotSequence>                    piece;
+
+    const auto closePiece = [&]()
+    {
+        if (piece && piece->Duration() >= minMs) {
+            piece->name = va("%s-%d", take->name.c_str(), (int)pieces.size() + 1);
+            piece->Prepare();
+            pieces.push_back(piece);
+        }
+        piece.reset();
+    };
+
+    size_t nextMark   = 0;
+    int    pieceStart = 0;
+    for (const BotSequenceSample& sample : samples) {
+        while (nextMark < markTimes.size() && markTimes[nextMark] + marginMs < sample.time) {
+            nextMark++;
+        }
+
+        const bool nearMark = nextMark < markTimes.size() && markTimes[nextMark] - marginMs <= sample.time;
+        if (nearMark) {
+            closePiece();
+            continue;
+        }
+
+        if (!piece) {
+            // A piece starts on the ground, as a bot has to walk to it
+            if (!sample.onGround) {
+                continue;
+            }
+            pieceStart      = sample.time;
+            piece           = std::make_shared<BotSequence>();
+            piece->map      = take->map;
+            piece->team     = take->team;
+            piece->weapon   = take->weapon;
+            piece->interval = take->interval;
+        }
+
+        BotSequenceSample copy = sample;
+        copy.time -= pieceStart;
+        copy.marks = 0;
+        piece->samples.push_back(copy);
+    }
+    closePiece();
+
+    return pieces;
+}
+
+std::vector<std::shared_ptr<const BotSequence>> BotSequenceForReplay(const std::shared_ptr<const BotSequence>& take)
+{
+    return BotSequenceWithoutMarks(take, g_bot_take_mark_margin->integer, BOT_SEQ_MARK_MIN_PIECE_MS);
 }

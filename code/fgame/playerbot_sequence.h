@@ -16,6 +16,10 @@ enum class BotSequenceStance {
     Prone
 };
 
+// What a player did around a sample, for the parts of a take that do not replay well without an enemy
+static constexpr int BOT_SEQ_MARK_FIRE = 1;
+static constexpr int BOT_SEQ_MARK_HURT = 2;
+
 struct BotSequenceSample {
     int               time        = 0; // Milliseconds since the first sample
     Vector            origin      = vec_zero;
@@ -28,6 +32,7 @@ struct BotSequenceSample {
     int               lean        = 0; // -1 left, 0 none, 1 right
     BotSequenceStance stance      = BotSequenceStance::Stand;
     bool              onGround    = true;
+    int               marks       = 0; // BOT_SEQ_MARK_*, since the previous sample
 
     // Not saved, set by BotSequence::Prepare()
     bool wantCrouch = false; // Stance to hold. Short and airborne stance changes are left out.
@@ -54,6 +59,14 @@ struct BotSequence {
     Vector PointAfterNearest(const Vector& pos, float from, float to, float distance) const;
     void   Prepare();
 };
+
+// The take in pieces without marginMs around each fire or damage mark. The pieces shorter than minMs
+// are left out. The take itself when it has no mark or marginMs is 0.
+std::vector<std::shared_ptr<const BotSequence>>
+BotSequenceWithoutMarks(const std::shared_ptr<const BotSequence>& take, int marginMs, int minMs);
+
+// BotSequenceWithoutMarks with g_bot_take_mark_margin, for every use of a take but look-around clips
+std::vector<std::shared_ptr<const BotSequence>> BotSequenceForReplay(const std::shared_ptr<const BotSequence>& take);
 
 /**
  * @brief Who gets the messages about a recording or a playback. The server console always gets them.
@@ -242,9 +255,22 @@ private:
         bool              tappedJump = false;
         bool              tappedDuck = false;
         int               tappedLean = 0;
+        bool              tappedFire = false;
+        int               lastHealth = 0;
+        bool              automatic  = false; // Recorded on its own from a player, see g_bot_autorecord
+    };
+
+    // A take recorded on its own, and where it goes on its map
+    struct AutoTake {
+        str                 name;
+        std::vector<Vector> outline;
     };
 
     void CommandRecord(const BotSequenceCaller& caller);
+    void StartRecording(Player *player, const str& name, const BotSequenceCaller& caller, bool automatic);
+    void StartAutoRecordings();
+    void FinishAutoRecording(int index);
+    str  FindAutoName(const BotSequence& take, int& replaced);
     void CommandCancel(const BotSequenceCaller& caller);
     void CommandList(const BotSequenceCaller& caller) const;
     void CommandPlay(const BotSequenceCaller& caller);
@@ -284,6 +310,11 @@ private:
     str                    m_lastName;
     str                    m_lastMap;
     int                    m_revision = 0;
+
+    // g_bot_autorecord: takes of this map recorded on its own, loaded once per map
+    std::vector<AutoTake> m_autoTakes;
+    str                   m_autoMap;
+    bool                  m_autoLoaded = false;
 
     // botseq synthesize
     std::vector<Route>            m_routes;

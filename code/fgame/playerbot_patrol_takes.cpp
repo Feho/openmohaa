@@ -39,40 +39,47 @@ void BotPatrolTakes::Refresh()
     m_map      = level.mapname;
     m_revision = manager.GetRevision();
 
-    for (const str& name : manager.ListSequences()) {
-        str   error;
-        Entry entry;
+    for (const str& fileName : manager.ListSequences()) {
+        str        error;
+        const auto file = manager.LoadSequence(fileName, error);
 
-        entry.take = manager.LoadSequence(name, error);
-        if (!entry.take) {
-            gi.Printf("botseq: '%s' is left out of patrols: %s\n", name.c_str(), error.c_str());
-            continue;
-        }
-        entry.start = entry.take->samples.front().origin;
-
-        float travel = 0.0f;
-        for (size_t i = 1; i < entry.take->samples.size(); i++) {
-            travel += (entry.take->samples[i].origin - entry.take->samples[i - 1].origin).lengthXY();
-        }
-        if (travel < BOT_PATROL_TAKE_MIN_TRAVEL) {
+        if (!file) {
+            gi.Printf("botseq: '%s' is left out of patrols: %s\n", fileName.c_str(), error.c_str());
             continue;
         }
 
-        for (const Entry& old : previous) {
-            if (!str::icmp(old.take->name, name)) {
-                entry.occupantEntNum   = old.occupantEntNum;
-                entry.restUntil        = old.restUntil;
-                entry.failures         = old.failures;
-                entry.timesCompleted   = old.timesCompleted;
-                entry.timesFailed      = old.timesFailed;
-                entry.timesInterrupted = old.timesInterrupted;
-                entry.timesResumed     = old.timesResumed;
-                entry.dropped          = old.dropped;
-                break;
+        // Without the shots and hits, which do not replay well without an enemy
+        for (const auto& piece : BotSequenceForReplay(file)) {
+            const str& name = piece->name;
+            Entry      entry;
+
+            entry.take  = piece;
+            entry.start = entry.take->samples.front().origin;
+
+            float travel = 0.0f;
+            for (size_t i = 1; i < entry.take->samples.size(); i++) {
+                travel += (entry.take->samples[i].origin - entry.take->samples[i - 1].origin).lengthXY();
             }
-        }
+            if (travel < BOT_PATROL_TAKE_MIN_TRAVEL) {
+                continue;
+            }
 
-        m_entries.push_back(std::move(entry));
+            for (const Entry& old : previous) {
+                if (!str::icmp(old.take->name, name)) {
+                    entry.occupantEntNum   = old.occupantEntNum;
+                    entry.restUntil        = old.restUntil;
+                    entry.failures         = old.failures;
+                    entry.timesCompleted   = old.timesCompleted;
+                    entry.timesFailed      = old.timesFailed;
+                    entry.timesInterrupted = old.timesInterrupted;
+                    entry.timesResumed     = old.timesResumed;
+                    entry.dropped          = old.dropped;
+                    break;
+                }
+            }
+
+            m_entries.push_back(std::move(entry));
+        }
     }
 
     if (!m_entries.empty() && previous.empty()) {
