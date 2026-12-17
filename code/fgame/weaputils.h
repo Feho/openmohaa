@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "g_local.h"
 #include "animate.h"
 #include "beam.h"
+#include "playerbot_combat_record.h"
 
 #define P_BOUNCE_TOUCH		0x00000001
 #define P_CHARGE_LIFE		0x00000002
@@ -46,6 +47,7 @@ class Projectile : public Animate
 public:
 	CLASS_PROTOTYPE( Projectile );
 
+	BotCapture::Shot captureShot;
 	int owner;
 	float speed;
 	float minspeed;
@@ -285,7 +287,8 @@ void ExplosionAttack
 	Entity			*ignore = NULL,
 	float			scale = 1.0f,
 	Weapon			*weap = NULL,
-	bool			hurtOwnerOnly = false
+	bool			hurtOwnerOnly = false,
+    const Projectile *source = nullptr
 );
 
 float BulletAttack

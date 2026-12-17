@@ -776,8 +776,8 @@ void CVAR_Init(void)
     // 1: a bot rejoins its patrol take after a short fight nearby, 0: the take ends with the fight
     g_bot_patrol_take_resume     = gi.Cvar_Get("g_bot_patrol_take_resume", "1", 0);
     // 1: the human players are recorded in takes of 25 s on their own (rec_NNN), without their names.
-    // 2: the bots too, to test it
-    g_bot_autorecord             = gi.Cvar_Get("g_bot_autorecord", "0", 0);
+    // 2 includes diagnostic bot takes. 3 observes humans in memory only. 0 disables automatic capture.
+    g_bot_autorecord             = gi.Cvar_Get("g_bot_autorecord", "3", 0);
     // Recorded takes kept per map. Past it, a new take replaces the one most like the others.
     g_bot_autorecord_max         = gi.Cvar_Get("g_bot_autorecord_max", "300", 0);
     // Milliseconds around a shot or a hit left out of a take when it is replayed, 0 keeps everything

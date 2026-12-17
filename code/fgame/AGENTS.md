@@ -17,7 +17,9 @@ The active bot system lives primarily in:
 - `playerbot_patrol_takes.h` / `playerbot_patrol_takes.cpp`: `BotPatrolTakes` — the takes of the current map that idle bots play on their own (`g_bot_patrol_take_chance`, `g_bot_patrol_take_distance`), with occupancy, rest time and failure drops.
 - `playerbot_look_clips.h` / `playerbot_look_clips.cpp`: `BotLookClips` — look-around clips cut from the takes of every map (bot stands still, turns through 45° or more), and the turn/hold measures that compare bot look-arounds with them (`botseq lookclips`).
 - `playerbot_recording.*` owns the BHI1 container and sequence codec. The golden fixture is `tests/bot_recording/jump.bhi`. Change the schema version for incompatible changes.
-- Automatic takes (`g_bot_autorecord`) last up to 25 s. The manager rotates `rec_NNN` files by route diversity at `g_bot_autorecord_max` per map. Only automatic human takes feed patrols and look clips. `BotSequenceForReplay` removes `g_bot_take_mark_margin` ms around attack and damage marks for patrols.
+- `playerbot_observation.*` samples multiplayer humans before patrol filtering. It receives authoritative weapon, damage, death, sound and objective events. `playerbot_combat_record.*` owns the bounded tracks, local participant IDs and closed windows. Keep these records out of live bot decisions. Run `botseq capture` at the server console for aggregate counters.
+- `g_bot_autorecord` defaults to 3 for human observation in memory. Mode 0 disables automatic capture. Modes 1 and 2 also write human patrol takes, with diagnostic bot takes in mode 2.
+- Automatic takes last up to 25 s. The manager rotates `rec_NNN` files by route diversity at `g_bot_autorecord_max` per map. Only automatic human takes feed patrols and look clips. `BotSequenceForReplay` removes `g_bot_take_mark_margin` ms around attack and damage marks for patrols.
 - `playerbot_master.cpp`: controller manager ownership and ticking.
 - `g_bot.cpp` / `g_bot.h`: bot creation, restoration, removal, and game-facing glue.
 

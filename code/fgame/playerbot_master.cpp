@@ -1,3 +1,4 @@
+#include "playerbot_observation.h"
 #include "playerbot.h"
 /*
 ===========================================================================
@@ -107,6 +108,8 @@ void BotManager::BroadcastEvent(Entity *originator, Vector origin, int iType, fl
     if (radius <= 0.0f) {
         radius = G_AIEventRadius(iType);
     }
+
+    BotCapture::Sound(originator, origin, iType, radius);
 
     // Changed in OPM
     //  Bots have extended hearing range compared to AI actors.

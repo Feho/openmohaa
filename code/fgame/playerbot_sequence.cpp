@@ -1,5 +1,6 @@
 // playerbot_sequence.cpp: Recording of a player's movement, and its playback by a bot
 
+#include "playerbot_observation.h"
 #include "playerbot_sequence.h"
 #include "playerbot.h"
 #include "playerbot_look_clips.h"
@@ -1179,6 +1180,7 @@ static const char *GetRecordObstacle(Player *player)
 
 void BotSequenceManager::Cleanup()
 {
+    BotCapture::Reset();
     while (!m_recordings.empty()) {
         CancelRecording(0, "the map is ending");
     }
@@ -1207,9 +1209,20 @@ void BotSequenceManager::NoticeUsercmd(const Player *player, const usercmd_t& cm
     recording.tappedFire |= (cmd.buttons & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT)) != 0;
 }
 
+static bool AutoEnabled(bool bot)
+{
+    return g_gametype->integer != GT_SINGLE_PLAYER
+        && (g_bot_autorecord->integer == 2 || (!bot && g_bot_autorecord->integer == 1));
+}
+
 void BotSequenceManager::Frame()
 {
+    BotCapture::Frame();
     for (int i = (int)m_recordings.size() - 1; i >= 0; i--) {
+        if (m_recordings[i].sequence.automatic && !AutoEnabled(m_recordings[i].sequence.bot)) {
+            CancelRecording(i, "automatic capture disabled");
+            continue;
+        }
         const char *cancelReason = nullptr;
 
         if (!AddSample(m_recordings[i], cancelReason)) {
@@ -1452,7 +1465,9 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
         return;
     }
 
-    if (!Q_stricmp(command, "record")) {
+    if (!ent && !Q_stricmp(command, "capture")) {
+        BotCapture::PrintStats();
+    } else if (!Q_stricmp(command, "record")) {
         CommandRecord(caller);
     } else if (!Q_stricmp(command, "cancel")) {
         CommandCancel(caller);
@@ -1472,6 +1487,7 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
             "  botseq record [name] [player]: start recording, or stop and save\n"
             "  botseq cancel [player]\n"
             "  botseq list\n"
+            "  botseq capture (server console only): observation counters\n"
             "  botseq play <name|last> [bot] [live]\n"
             "  botseq stop [bot]\n"
             "  botseq patrol: takes that bots play on their own, and how they fared\n"
@@ -1820,7 +1836,7 @@ void BotSequenceManager::StartRecording(
 
 void BotSequenceManager::StartAutoRecordings()
 {
-    if (!g_bot_autorecord->integer) {
+    if (!AutoEnabled(false)) {
         return;
     }
 
@@ -1829,7 +1845,7 @@ void BotSequenceManager::StartAutoRecordings()
 
         // 2 records the bots too, to test it without players
         if (!ent->inuse || !ent->client || !ent->entity || !ent->entity->IsSubclassOfPlayer()
-            || ((ent->r.svFlags & SVF_BOT) && g_bot_autorecord->integer != 2)) {
+            || !AutoEnabled((ent->r.svFlags & SVF_BOT) != 0)) {
             continue;
         }
 

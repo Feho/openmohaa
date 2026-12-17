@@ -160,6 +160,7 @@ Records how a player moves (walking, crouching, jumping, leaning, looking around
 
 - `botseq record [name] [player]`: Starts recording. The same command stops and saves. Without a name, the take is called `take_001`, `take_002` and so on. An existing take is never overwritten.
 - `botseq cancel [player]`: Stops recording without saving.
+- `botseq capture` reports aggregate observation counts, queued windows, evictions and overflows to the server console only. Counters reset when automatic collection stops or the map unloads.
 - `botseq list`: Shows each take’s duration, team, starting weapon, human or bot source and manual or automatic capture mode.
 - `botseq play <name|last> [bot] [live]`: A bot walks to the start point, then plays the take. Without a bot name or client number, the nearest one is used. The bot ignores enemies, unless `live` is given: it then stops playing when it sees an enemy, gets hurt or is near a grenade.
 - `botseq stop [bot]`: Stops the playback.
@@ -179,5 +180,20 @@ bind F5 "botseq record"
 - When the playback ends, the distance between the bot and the recorded path is printed.
 - The server writes binary takes to `main/bots/learning/<map>/<name>.bhi` under its home directory. Legacy `.seq` files are ignored and left in place.
 - Takes retain the map, team, starting weapon, frame interval, source and capture mode, timed positions, view angles, movement, stance, ground state, lean, buttons and attack or damage marks. They omit player names and connection identifiers. Trajectories can still identify players.
-- `g_bot_autorecord` defaults to 0 (off). Set it to 1 for humans or 2 to include bots for diagnostics. Automatic takes last up to 25 seconds. The server discards takes under 8 seconds or 256 horizontal units of travel. At `g_bot_autorecord_max` (default 300 per map, range 1–999), the server favors distinct routes. With one slot it keeps the newest eligible take. Lowering the cap does not delete existing files.
+- Automatic patrol files last up to 25 seconds. The server discards takes under 8 seconds or 256 horizontal units of travel. At `g_bot_autorecord_max` (default 300 per map, range 1–999), the server favors distinct routes. With one slot it keeps the newest eligible take. Lowering the cap does not delete existing files.
 - Automatic recordings share the rotation pool. Manual takes remain until removed by the operator. Only automatic human recordings supply autonomous patrols and look clips. Use `botseq play` for explicit playback of diagnostic recordings.
+
+### Automatic observation
+
+The multiplayer server uses `g_bot_autorecord` for both in-memory observation and optional patrol files. The default is **3**. Set it to **0** to disable automatic capture, discard pending windows and cancel automatic takes. Manual recordings remain available.
+
+| Value | Human observation in memory | Automatic patrol files |
+| --- | --- | --- |
+| 0 | Off | Off |
+| 1 | On | Humans |
+| 2 | On | Humans and diagnostic bots |
+| 3 (default) | On | Off |
+
+The server samples human movement and controls, position, velocity, view, stance, health, active weapon, ammunition and reload state. It records visible contacts, audible cues, nearby cover and exits, objective changes, shots, impacts, damage and deaths. Other players can appear as context. Bot actions receive no training weight. The recorder keeps map and gameplay settings and uses temporary actor IDs. It does not collect player names, account IDs, addresses, chat or voice content. Movement paths can identify individuals.
+
+The recorder keeps two seconds of recent history per human. Contact, an attack, relevant sound or damage extends a combat window until three seconds after the last trigger. Long encounters split at ten seconds with two seconds of overlap. Each track holds up to 512 records. The server keeps up to 16 closed windows in memory and evicts the oldest first. Map cleanup clears these windows. This stage collects observations only. It does not train a model or save combat windows to disk.

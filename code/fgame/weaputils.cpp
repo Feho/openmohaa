@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 // weaputils.cpp: General Weapon Utility Functions
 
+#include "playerbot_observation.h"
 #include "g_phys.h"
 #include "g_spawn.h"
 #include "weaputils.h"
@@ -907,7 +908,8 @@ void Projectile::Explode(Event *ev)
         }
         v = origin;
 
-        ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly);
+        BotCapture::Impact(captureShot, v);
+        ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly, this);
     }
 
     CancelEventsOfType(EV_Projectile_UpdateBeam);
@@ -1257,6 +1259,7 @@ void Projectile::Touch(Event *ev)
     }
 
     // Damage the thing that got hit
+    BotCapture::Impact(captureShot, origin);
     if (other->takedamage) {
         other->Damage(
             this, owner, damage, origin, velocity, level.impact_trace.plane.normal, knockback, 0, meansofdeath
@@ -1873,6 +1876,7 @@ void PlaceLandmine(const Vector& origin, Entity *owner, const str& model, Weapon
         }
     }
 
+    BotCapture::Fire(owner, weap, false);
     trigger->NewAnim("idle");
 
     if (g_gametype->integer == GT_SINGLE_PLAYER) {
@@ -1939,6 +1943,7 @@ Projectile *ProjectileAttack(
     proj->angles          = dir.toAngles();
     proj->charge_fraction = fraction;
     proj->weap            = weap;
+    proj->captureShot = BotCapture::Fire(owner, weap, true);
 
     if (!real_speed) {
         if (proj->projFlags & P_CHARGE_SPEED) {
@@ -2335,6 +2340,9 @@ float BulletAttack(
                     ent = NULL;
                 }
 
+                if (trace.fraction < 1.f) {
+                    BotCapture::BulletImpact(trace.endpos);
+                }
                 if (ent && ent != world && ent != owner) {
                     if (ent->takedamage) {
                         if (g_gametype->integer == GT_SINGLE_PLAYER && !iNumHit) {
@@ -2775,6 +2783,7 @@ Projectile *HeavyAttack(Vector start, Vector dir, str projectileModel, float rea
     proj->edict->r.ownerNum = owner->entnum;
     proj->angles            = dir.toAngles();
     proj->charge_fraction   = 1.0f;
+    proj->captureShot = BotCapture::Fire(owner, weap, true);
 
     newspeed = real_speed;
     if (real_speed == 0.0f) {
@@ -2860,7 +2869,8 @@ void ExplosionAttack(
     Entity *ignore,
     float   scale,
     Weapon *weap,
-    bool    hurtOwnerOnly
+    bool    hurtOwnerOnly,
+    const Projectile *source
 )
 {
     Explosion *explosion;
@@ -2911,6 +2921,9 @@ void ExplosionAttack(
             explosion->ProcessInitCommands();
 
             explosion->SetOwner(owner);
+            if (source) {
+                explosion->captureShot = source->captureShot;
+            }
 
             explosion->edict->r.ownerNum = owner->entnum;
             explosion->angles            = dir.toAngles();

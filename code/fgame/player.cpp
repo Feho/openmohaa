@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 // player.h: Class definition of the player.
 
+#include "playerbot_observation.h"
 #include "g_local.h"
 #include "bg_local.h"
 #include "g_spawn.h"
@@ -3327,6 +3328,9 @@ void Player::Dead(Event *ev)
 
 void Player::Killed(Event *ev)
 {
+    if (g_gametype->integer != GT_SINGLE_PLAYER && ev->NumArgs() >= 9) {
+        BotCapture::Death(this, ev->GetEntity(1), ev->GetEntity(3), ev->GetInteger(9));
+    }
     Entity *attacker;
     Entity *inflictor;
     int     meansofdeath;
@@ -4724,6 +4728,7 @@ void Player::ClientThink(void)
 
     // Added in OPM
     //  Several commands can come in one server frame
+    BotCapture::Command(this);
     botManager.GetSequenceManager().NoticeUsercmd(this, last_ucmd);
 
     new_buttons = current_ucmd->buttons & ~buttons;
@@ -9918,6 +9923,7 @@ void Player::SetTeam(teamtype_t team)
 
 void Player::SetDM_Team(DM_Team *team)
 {
+    const auto previousTeam = dm_team;
     current_team = team;
 
     // clear the player's team
@@ -9934,6 +9940,9 @@ void Player::SetDM_Team(DM_Team *team)
         dm_team = TEAM_NONE;
     }
 
+    if (previousTeam != dm_team) {
+        BotCapture::Boundary(this);
+    }
     client->pers.teamnum = dm_team;
     G_SetClientConfigString(edict);
 
@@ -10056,6 +10065,7 @@ void Player::ArmorDamage(Event *ev)
 
 void Player::Disconnect(void)
 {
+    BotCapture::Disconnect(this);
     Event *ev = new Event;
     ev->AddListener(this);
 
@@ -12716,6 +12726,7 @@ bool Player::IsReady(void) const
 
 void Player::Spawned(void)
 {
+    BotCapture::Boundary(this);
     delegate_spawned.Execute();
 
     Event *ev = new Event;

@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // sentient.cpp: Base class of entity that can carry other entities, and use weapons.
 //
 
+#include "playerbot_observation.h"
 #include "g_local.h"
 #include "g_phys.h"
 #include "entity.h"
@@ -1520,6 +1521,7 @@ void Sentient::ArmorDamage(Event *ev)
         && ((g_gametype->integer != GT_SINGLE_PLAYER) || !(attacker) || (attacker) == this
             || !(attacker->IsSubclassOfSentient()) || (attacker->m_Team != m_Team))) {
         health -= damage;
+        BotCapture::Damage(this, attacker, inflictor, damage, meansofdeath);
     }
 
     // Set means of death

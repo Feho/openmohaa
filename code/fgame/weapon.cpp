@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // class will be usable by any Sentient (players and monsters) as a weapon.
 //
 
+#include "playerbot_observation.h"
 #include "g_local.h"
 #include "g_phys.h"
 #include "entity.h"
@@ -1478,6 +1479,7 @@ void Weapon::Shoot(Event *ev)
                     ownerPtr                    = turretGun->GetRemoteOwner();
                 }
 
+                BotCapture::DirectAttack capture(ownerPtr, bulletcount[mode] > 0 ? this : nullptr);
                 BulletAttack(
                     pos,
                     vBarrel,
@@ -1596,6 +1598,7 @@ void Weapon::Shoot(Event *ev)
                 Container<Entity *> victimlist;
 
                 m_iNumShotsFired++;
+                BotCapture::DirectAttack capture(owner, this);
                 if (MeleeAttack(
                         melee_pos, melee_end, damage, owner, meansofdeath, 8, -8, 8, knockback, true, &victimlist
                     )) {

@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 // dm_manager.cpp: Deathmatch Manager.
 
+#include "playerbot_observation.h"
 #include "player.h"
 #include "dm_manager.h"
 #include "playerstart.h"
@@ -1780,6 +1781,7 @@ int DM_Manager::GetTargetsDestroyed(void) const
 void DM_Manager::SetTargetsDestroyed(int targets)
 {
     m_iNumTargetsDestroyed = targets;
+    BotCapture::Objective(targets, m_iNumBombsPlanted);
 }
 
 int DM_Manager::GetBombsPlanted(void) const
@@ -1790,6 +1792,7 @@ int DM_Manager::GetBombsPlanted(void) const
 void DM_Manager::SetBombsPlanted(int num)
 {
     m_iNumBombsPlanted = num;
+    BotCapture::Objective(m_iNumTargetsDestroyed, num);
 }
 
 void DM_Manager::StopTeamRespawn(eController controller)

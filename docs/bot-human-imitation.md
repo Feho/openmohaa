@@ -1,6 +1,6 @@
 # Human gameplay imitation for multiplayer bots
 
-**Progress** — 1 of 12 stages implemented. **Next up is Stage 02, Human observation.** See the [delivery tracker](#9-delivery-plan-and-acceptance-tests) for dependencies, exit checks and remaining verification.
+**Progress** — 1 of 12 stages implemented. **Stage 02, Human observation, is in progress.** See the [delivery tracker](#9-delivery-plan-and-acceptance-tests) for dependencies, exit checks and remaining verification.
 
 The approved design uses baseline `764bed55`. Sections 1–8 describe the target behavior. The [operator guide](markdown/03-configuration/03-configuration-bots.md#recorded-sequences) describes the recording commands and defaults available today.
 
@@ -293,7 +293,7 @@ Each row is a separately buildable, playable change. Integrate in order. Depende
 | Stage | Status | Work and dependencies | Exit checks |
 | --- | --- | --- | --- |
 | 01. Recording foundation | Implemented | Extract `MakeOutline`, `OutlineDistance` and their types from `BotTakeGenerator` while route rotation needs them. Remove `playerbot_take_generator.*`, `playerbot_take_synth.*`, synthesis route collection, command dispatch, help and unused parameters. Implement the shared container and migrate manual and automatic reads and writes together. | Round-trip a jump, lean and button edges. Play a new recording. Rotate at a small cap. Ignore old files without modifying them. Confirm no dangling generator references and normal autonomous play on an empty map. |
-| 02. Human observation | Next | On 01, attach synchronized context and event collection before patrol filtering. Bound rings and split windows. | Capture a stationary duel, short death, dry fire, weapon swap, delayed projectile and environmental damage. Verify event attribution, unknown labels, slot reuse and no training contributions from bots. |
+| 02. Human observation | In progress | On 01, attach synchronized context and event collection before patrol filtering. Bound rings and split windows. | Capture a stationary duel, short death, dry fire, weapon swap, delayed projectile and environmental damage. Verify event attribution, unknown labels, slot reuse and no training contributions from bots. |
 | 03. Learning and storage | Planned | On 02, implement phases, conditional counts, style aggregation, decay, session limits, snapshots and administrative lifecycle. | Check batch equivalence with a fixed clock, support backoff, freeze, restart, export, incompatible import, full disk, truncated snapshot and rollback. |
 | 04. Gesture library | Planned | On 03, index, search, mirror, resample and adapt fragments. | Deterministic seeded selections, preserved edges, legal mirrored lean, missing features, invalid floor, blocked route and safe eviction during playback. |
 | 05. Aim and reaction | Planned | On 03–04, integrate tracking, reaction timers and target switches into perception and rotation. | Exercise lateral reversals, low cover, brief occlusion, lost targets, surprise and two simultaneous threats. Verify no hidden tracking, duplicate reaction delay or doubled scatter. |
@@ -307,11 +307,20 @@ Each row is a separately buildable, playable change. Integrate in order. Depende
 
 ### Stage 01 verification
 
-- [x] Migrated manual and automatic takes to [BHI1 sequence files](../code/fgame/playerbot_recording.cpp) under `bots/learning/<map>/`. Removed generation and synthesis while retaining route comparison for rotation. Only automatic human takes feed patrols and look clips. Automatic recording still defaults to off.
+- [x] Migrated manual and automatic takes to [BHI1 sequence files](../code/fgame/playerbot_recording.cpp) under `bots/learning/<map>/`. Removed generation and synthesis while retaining route comparison for rotation. Only automatic human takes feed patrols and look clips. Automatic patrol files remain opt-in.
 - [x] Passed the guarded build and [CTest fixture](../tests/bot_recording/test.cpp). The [golden take](../tests/bot_recording/jump.bhi) round-trips jump, lean and button edges. Tests also cover corrupt files, invalid references, time gaps and optional sections.
 - [x] Recorded and played a new take on an isolated `dm/mohdm4` server. At a one-take cap, the second automatic recording replaced the first. The manual take and a legacy `.seq` file stayed unchanged. The 25-second automatic take occupied 23,136 bytes.
 - [x] Exercised autonomous play without human clients on `dm/mohdm4` and bot reentry on `dm/mohdm3` and `dm/mohdm6` in free-for-all. Checked team joins on `dm/mohdm4` and objective map loading on `obj/obj_team1`. The latter logged missing flak sound aliases.
 - [ ] Verify original-client playback, script orders, expansion and custom maps. The server runs used bots as recording subjects. Live human capture and event attribution are part of Stage 02.
+
+### Stage 02 verification
+
+- [x] Added [server observation hooks](../code/fgame/playerbot_observation.cpp) before patrol filtering and [bounded in-memory windows](../code/fgame/playerbot_combat_record.cpp). Mode 3 is the new default for `g_bot_autorecord`. It observes humans in memory and leaves automatic file writes off. Mode 0 discards pending observations.
+- [x] Passed the guarded build and both CTest fixtures. [Synthetic observation cases](../tests/bot_recording/observation.cpp) cover a stationary encounter, attack input without a shot, early death, delayed damage after a weapon change, pellet attribution, environmental damage, slot reuse, context changes, overlap ownership and capacity limits.
+- [x] Ran four bots without human clients on isolated free-for-all maps `dm/mohdm4`, `dm/mohdm3` and `dm/mohdm6`. The console reported zero human samples, shots, damage events and windows even when diagnostic bot takes were enabled. Mode 0 reported capture off. On team deathmatch `dm/mohdm4` and objective `obj/obj_team1`, bots joined both teams and the default mode created no files. The objective fixture again reported missing flak sound aliases.
+- [x] Joined an isolated WSL2 server from a Windows Allied Assault client on `dm/mohdm4` in free-for-all with three bots. Capture resumed after disconnect and reconnect in the same slot. Final counters showed 2,511 samples, 3,008 traces, 100 shots, 31 damage events and 9 deaths involving the human. Of 27 closed windows, 16 remained queued and 11 had been evicted. No track overflow, skips or automatic files were reported in mode 3.
+- [ ] Inspect individual events for visibility, short deaths, dry fire, reloads, delayed projectiles and scripted control. Aggregate counters alone cannot verify their attribution. Repeat with multiple humans, expansion and custom fixtures.
+- [ ] Check weapon-specific attribution for scripted mines and uncommon weapon modes. The current rules key covers speed, gravity, realism and team damage. Include weapon and ammo definitions before sharing statistics across configurations in Stage 03.
 
 ### Implementation and verification workflow
 
