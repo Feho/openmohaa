@@ -1,0 +1,312 @@
+# Human gameplay imitation for multiplayer bots
+
+**Status** Approved design for implementation. Baseline `764bed55`. The interfaces, binary format, commands and numeric starting values below are proposals unless identified as existing code. This document changes no runtime behavior.
+
+## 1. Player experience and scope
+
+A spectator should see different people playing. A cautious rifleman checks a window, overcorrects his aim, fires, ducks back and waits. An aggressive SMG player closes the distance, misses a direction change and keeps firing briefly after a kill. Both can misjudge the situation. Neither can track a hidden opponent using server knowledge.
+
+Learn from actual human movement and decisions across exploration, combat and recovery. Let the controller decide what to do, select a contextually appropriate action and reproduce the gesture through ordinary player controls. Keep the game playable on an empty server, on an unseen map and when the model cannot be loaded.
+
+- Ship this as standard multiplayer bot behavior. Keep the game module self-contained in C++20 with no external service, scripting runtime for learning, GPU or neural network dependency.
+- Preserve original clients, networking, assets, mods, script control, expansions and single-player behavior. Only recording compatibility is dropped. Keep changes server-side.
+- Preserve mistakes such as premature fire, poor reload timing, missed detections and short-lived fixation. Exclude disruptive behavior such as deliberate blocking, intentional team damage, repeated spawn abuse, exploit routes, self-kill loops and radio spam. Treat ambiguous evidence conservatively. Filtering data must never penalize a player.
+- Keep technical tests, model health checks, resource measurements and individual debugging. Exclude automated human-versus-bot realism scoring and blind identification trials. Do not introduce per-feature switches or a master legacy-AI switch.
+- Learn from multiple sessions. Never build a replica of one identifiable player. Stable style and difficulty are separate dimensions. A novice can rush and an expert can be cautious.
+
+## 2. Integration with the current game module
+
+All source paths in this section are relative to [code/fgame](../code/fgame/). Read the [controller rules](../code/fgame/AGENTS.md) before changing code.
+
+| Existing owner | Baseline and change |
+| --- | --- |
+| [playerbot_master.cpp](../code/fgame/playerbot_master.cpp), `g_bot.cpp` | Keep manager and player lifecycle ownership. Own one shared learner per server game instance. Bind each controller to a stable configured bot identity. |
+| [playerbot.cpp](../code/fgame/playerbot.cpp), `playerbot.h` | Extend grouped controller state and intent values. Keep the frame pipeline and player command submission. |
+| `playerbot_movement.cpp`, `playerbot_rotation.cpp` | Own path execution and turning respectively. Consume bounded local motion and angular requests. |
+| `playerbot_profile.*`, `playerbot_strategy.cpp` | Extend profile defaults and strategic choices. Keep weapon selection and spawn persistence under existing owners. |
+| `playerbot_beliefs.*`, `playerbot_tactical_memory.*` | Preserve individual suspicion and team reservations. Separate persistent map tendencies from temporary evidence about a particular opponent. |
+| [playerbot_sequence.cpp](../code/fgame/playerbot_sequence.cpp), `playerbot_sequence.h` | Reuse `NoticeUsercmd`, `Frame`, `AddSample`, lifecycle and manual playback. Replace text serialization and split observation from patrol eligibility. |
+| `playerbot_look_clips.*`, `playerbot_patrol_takes.*` | Migrate useful look gestures to the shared library. Retire autonomous whole-take playback and resume only after local execution works. |
+| `gamecmds.cpp`, `gamecvars.*` | Retain manual `botseq` tools, add administrator-only learning operations and remove obsolete generator parameters. |
+| `player.cpp`, `weapon.cpp` and authoritative gameplay event producers | Observe accepted shots, damage, deaths, weapon changes and relevant sound events. Verify the actual emission paths for each weapon class before attaching hooks. |
+
+### Frame contract
+
+1. Event handlers enqueue observations or update bounded durable evidence. They never steer the bot. Decay beliefs and refresh attention in `RefreshPerceptionState()`. Keep `BuildPerceptionSnapshot()` read-only.
+2. Run `UpdateModeTransitions()`. The combat, hazard and tactical intent builders advance their own state. Query the shared read-only model only when scheduled. Advance an active gesture on every server frame.
+3. `ResolveIntents()` arbitrates each channel. In descending priority, enforce physical validity, explicit script ownership, perceived immediate danger, critical objectives, tactics, learned execution and incidental gestures. Preserve the existing `ApplyScriptControl()` pass and validate its final result. Do not introduce a second resolver.
+4. `ExecuteResolvedCommand()` owns final movement goals, aim directives, lean, run and attack requests. Preserve subsequent movement, rotation, stance, use, weapon checks and submission through `G_ClientThink`. Reserve direct sequence commands for explicit manual playback after migration.
+5. On death, disconnect, team change, script takeover or map unload, release the affected plans, reservations, held buttons and pending actions. Preserve only the memories with an explicit longer lifetime in section 7.
+
+### Proposed modules and interfaces
+
+Use matching headers and sources where useful. Keep one definition of each responsibility. Reuse an existing class when it already owns the behavior.
+
+| Proposed module | Interface and responsibility |
+| --- | --- |
+| `playerbot_combat_record` | `ObserveCommand`, `ObserveEvent`, `CloseWindow` capture combat and ordinary movement on the same timeline. |
+| `playerbot_combat_analysis` | `ExtractEpisodes`, `ExtractGestures` convert bounded windows into weighted observations, with unknown fields preserved. |
+| `playerbot_combat_model` | `Accumulate`, `Estimate`, `SampleTransition` maintain conditional distributions and confidence. |
+| `playerbot_combat_clips` | `Insert`, `FindCandidates`, `Adapt` manage shared combat and patrol fragments. |
+| `playerbot_combat_learning` | `Tick`, `Publish`, `Load`, `Save` own budgets, immutable generations, persistence and recovery. |
+| `playerbot_combat_aim`, `playerbot_combat_motion` | `AdvanceAim`, `AdvanceMotion` return requests for the intent builders. They never write commands directly. |
+| `playerbot_attention`, `playerbot_personality` | `AdvanceAttention`, `BuildStyle`, `AdvanceStress` manage individual state. |
+
+## 3. Capture and provenance
+
+At baseline, `g_bot_autorecord` defaults to 0. Mode 1 records humans and mode 2 also records bots. Existing takes can span 25 seconds. The automatic recorder drops takes under 8 seconds or 256 horizontal units and rotates by route diversity. The starting weapon, attack command and health decrease cannot establish what weapon fired, who was hit or whether an opponent was noticed.
+
+Capture before idle trimming, mark removal, minimum travel checks and route rotation. Preserve a stationary sniper duel, a short fatal encounter and a long quiet approach. Continue to feed the transitional patrol reader through its own eligibility filters. Never train from replay output.
+
+### Collection policy
+
+- Enable human learning by default. Allow administrators to suspend capture. No automatic player notification or individual opt-out is included. Store no player names, account identifiers, IP addresses, chat, voice content or persistent human IDs. Do not claim that trajectories are anonymous. Document the retained fields and retention settings for operators.
+- Determine actor source from authoritative server state. Human actions against humans receive full initial weight. Human actions against bots receive reduced weight, initially 0.5. Exclude actions by bots, scripted actors, generated sequences and unknown sources from all training, including gaze, geography and style. Bot positions can describe the context of a human action. Keep diagnostic recordings separate. Manual recordings are diagnostic by default.
+- Use transient connection-generation keys in memory to handle reused entity slots and cap contributions. Remap subjects to local IDs on each sequence. Never persist the connection key. Record only relevant opponents and allies in bounded interaction windows. Avoid a permanent whole-map timeline.
+- Use a bounded pre-event ring, initially 2 seconds. Open a combat window on plausible contact, attack, damage or relevant sound. Extend it until 3 seconds after the last relevant event. Split long encounters at the storage limit with overlap for analysis and a single owner for each event. Sample routine movement separately from the same stream. Flush useful partial windows on death or disconnect.
+- Record simulation time in milliseconds and a within-tick event order. Align participants on the same clock. Never interpolate across respawns, teleports, map changes or gaps. Flag incomplete intervals. Keep the short-term ring even when raw file retention is disabled, then release it after extraction.
+
+### Observation schema
+
+| Record | Required data |
+| --- | --- |
+| Sequence | Schema, source and purpose, map and geometry revision, game mode, gameplay rules fingerprint, tick information and local participant table |
+| Actor sample | Local ID, time, origin, velocity, view yaw and pitch, movement keys and buttons, stance, ground state, lean, health, active weapon, clip and reserve ammo, reload state |
+| Perceptible context | Relative bearing, elevation, range, apparent movement, visible body regions, exposure intervals, audible cues, nearby cover and available exits, with validity flags |
+| Events | Command edge, accepted shot, projectile, impact, damage amount and cause, death, weapon switch, reload, sound, objective change and discontinuity |
+| Interaction | Local source and target when known, attack correlation ID, event order, team relationship, inferred focus and confidence |
+
+Use authoritative line-of-sight and sound rules with bounded sampling. Record unknown when a trace is skipped. Separate observable cues from outcome labels. A visible player may be unnoticed. An attack press can be dry fire. A health decrease may be fall damage. A projectile can land after a weapon switch. Correlate pellets and delayed damage with the originating shot when possible. Never infer a precise visual reaction from an ambiguous encounter or expose outcome labels to the live decision code.
+
+## 4. Data contracts and persistence
+
+The following C++ sketches describe in-memory ownership and units. Game types and proposed enums need their normal declarations. Serialize fields individually.
+
+```cpp
+enum class ActorSource : uint8_t { Unknown, Human, Bot, Script, Generated };
+
+struct Sample {
+    uint32_t timeMs;
+    uint16_t localActor;
+    uint16_t weapon;
+    Vector origin, velocity;
+    float yawDeg, pitchDeg, lean;
+    int8_t forward, right, up;
+    uint32_t buttons, stateFlags, validFields;
+    int32_t health, clip, reserve;
+};
+
+struct Context {
+    uint64_t rulesKey;
+    uint32_t knownFields;
+    uint16_t weaponFamily, phase, previousAction, mode;
+    float distance, bearingDeg, targetSpeed, healthRatio, ammoRatio;
+    float exposureMs, pressure, coverLeft, coverRight;
+};
+
+struct GestureStep {
+    uint16_t deltaMs;
+    float along, lateral, yawResidualDeg, pitchResidualDeg;
+    uint32_t heldButtons, pressedButtons, releasedButtons;
+};
+
+struct Gesture {
+    Context start;
+    uint32_t id, durationMs, constraints;
+    uint16_t action, styleBucket;
+    std::vector<GestureStep> steps;
+};
+
+struct ActiveGesture {
+    uint32_t generation, gestureId, elapsedMs, nextStep;
+    float timeScale;
+    bool mirrored;
+};
+```
+
+Carry actor source in the participant table and provenance counts in trained aggregates. Keep validity bits for missing inputs. Store action edges separately from held states so a short press survives resampling. Keep a bounded copy of an active plan or pin its generation until completion. Never retain a pointer into an evicted vector.
+
+### One versioned binary container
+
+Use one reader and writer for automatic and manual sequences, fragments and model snapshots. A file kind selects required sections. Proposed v1 layout, little-endian, no native padding, IEEE 754 binary32 for floats.
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 0 | 4 bytes | ASCII `BHI1` |
+| 4 | u16 | Schema version, initially 1 |
+| 6 | u16 | Kind, 1 sequence, 2 fragment library, 3 model |
+| 8 | u32 | Section count |
+| 12 | u64 | Exact total file size in bytes |
+| 20 | u32 | CRC-32/ISO-HDLC over the entire file with this field zeroed |
+| 24 | repeated | Section header of u16 type, u16 flags, u32 byte length, u32 record count followed by that payload |
+
+Assign sections 1 metadata, 2 participants, 3 samples, 4 events, 5 contexts, 6 gestures, 7 distributions and transitions, 8 spatial data, 9 model manifest. Require metadata everywhere, participants and samples for sequences, gestures for libraries, distributions and manifest for models. Mark optional sections with flag bit 0. Length-prefix variable records and UTF-8 strings. Freeze record field order, units, limits and enum values alongside a golden file in stage 1. Bump schema on incompatible changes.
+
+Check file cap, version, kind, arithmetic overflow, counts, section bounds, checksum, required sections, time ordering, finite values, actor references and map compatibility before publication or playback. Skip unknown optional sections only. Reject incompatible, corrupt or duplicate required sections with a rate-limited diagnostic. Ignore legacy text takes, including old `gen_` and `syn_` files. Never delete or overwrite them implicitly. Use a distinct namespace for new writes. Treat imports as untrusted input. Restrict paths to the server's writable learning directory and reject traversal. A checksum detects corruption, not provenance. Only an administrator can supply a trusted seed model with declared human sources.
+
+### Lifecycle and resource accounting
+
+- Keep active, candidate and last known good generations. Build candidates incrementally every few minutes, initially every 180 seconds of simulation. Validate before publication. Publish only at a frame boundary. Keep current decisions stable through an update.
+- Write immutable generation files first. Verify by reopening, then atomically replace a small active manifest on the same filesystem. Check engine filesystem support. If atomic replacement is unavailable, use two independently checksummed manifest slots with increasing generation counters and select the newest complete valid generation on startup. Never discard the previous good state before verifying the new one.
+- On invalid values, broken references or persistent runtime invariant failures, quarantine the candidate and restore the previous healthy model. On resource pressure defer work first. On missing files or total failure use generic controller behavior. No rollback depends on a realism score.
+- Optional raw retention uses a bounded circular store with administrator-set age and size. Proposed default retains only processed fragments and aggregates after extraction. Explicit manual recordings remain separate from automatic eviction. Enforce a total disk quota including temporary writes and rollback data. Refuse a write with diagnostics if protected data leaves insufficient space.
+- Keep global transferable movement, weapon and attention statistics separate from map-specific spatial layers. Fingerprint canonical gameplay values such as movement speed, damage, weapon definitions, ammo rules, respawn and mode. Never hash entire server configuration or secrets. Share only compatible dimensions across rules. Invalidate geometry-dependent data on map change of revision.
+
+## 5. From recordings to behavior
+
+### Segment and label
+
+Derive overlapping phases from events and state changes. A player can evade while firing or skip acquisition when already aiming. Preserve pre-contact checks, detection opportunity, acquisition, engagement, evasion, contact loss, cover, re-engagement, resolution and post-combat actions. Also sample noncombat travel, doors, stairs, corners, arrival, sound investigation and waiting.
+
+Infer focus from angular alignment, motion, shot direction and timing. When candidates are tied, keep target-independent gestures only. Estimate reaction from plausible first exposure to a directed correction, with separate sound-led and pre-aimed cases. Measure aim residuals relative to a plausible visible target direction. Treat disappearance as loss of evidence. Preserve misses, losses, risky pushes and premature reloads. Avoid counting truncated encounters as deliberate disengagements.
+
+Cut at meaningful changes in motion, view, stance and action edges. Initial search windows are 100–300 ms for small corrections, 150–400 ms for reversals, 300–900 ms for strafes, 200–600 ms for hit responses, 400–1,200 ms for peeks and 500–2,000 ms for retreats. Adapt to observed durations. Keep jump preparation through landing and preserve reload and lean transitions. Reject partial gestures requiring missing entry state.
+
+### Update distributions and style
+
+```text
+for each newly closed interval in simulation order
+    resolve source and reject excluded actions
+    split by life, discontinuities and incompatible rules
+    extract episodes, local gestures and eligible map observations
+    for each observation
+        weight = sourceWeight * evidenceQuality * remainingSessionAllowance
+        skip when weight is zero or evidence is invalid for this label
+        update conditional histograms and recent action transitions
+        offer diverse gestures to bounded stratified reservoirs
+        accumulate per-session style features in memory
+at a batch boundary
+    merge capped contributions into long-term and recent statistics
+    validate the candidate, then publish at a safe frame boundary
+```
+
+- Cap each session's total and per-context contributions. Start with a per-session reservoir per stratum and normalize its accepted weight to at most one session unit per batch. Carry the remaining overall allowance across batches during the connection. Count a contributing session once per bucket, even across batches. Discard its temporary key on disconnect. Reconnects cannot be reliably deduplicated without a persistent identity.
+- Maintain long-term weighted histograms, a decaying recent component and a separate diverse gesture reservoir. Start with a recent share capped at 25% and a 24-hour active-play half-life. Decay by `2^(-elapsed / halfLife)`. Retain rare valid gestures when evicting redundant ones. Keep successful and unsuccessful outcomes.
+- Build joint style summaries from session features including lean, aggression, burst length, corrections, exposure, movement, weapon preference and retreat. Group similar summaries with bounded incremental clustering. Require multiple contributing sessions before publishing a style, initially three. Sample a coherent style vector from the aggregate. Discard individual summaries after merging. No persistent human profile.
+- Estimate action transitions conditioned on phase, previous action, recent sequence, weapon, range, pressure, style and mode. Smooth sparse counts toward a compatible broader bucket using `(count + k * prior) / (total + k)`, initially `k = 8`. Back off short history first, then fine behavioral bins, then weapon variant to family. Never relax physical requirements, information boundaries or incompatible rules.
+- For each decision compute effective support `n = sum(w)^2 / sum(w*w)` with zero for empty input. Combine `n / (n + 30)` with evidence quality and session diversity. Cap confidence when observations come from few sessions. Use confidence as the probability of choosing the learned distribution over a generic one. Empty support always takes the generic path. Do not average incompatible actions. These constants are calibration starting points.
+
+### Retrieve and adapt a gesture
+
+```text
+on scheduled decision or invalidated plan
+    determine intent from perceived state, task and individual style
+    sample a compatible action using learned confidence and recent history
+    fetch a bounded candidate pool indexed by action, phase and weapon family
+    reject invalid stance, weapon, geometry, timing and rules
+    compute normalized feature distance over jointly known dimensions
+    penalize missing evidence, recent repeats and excessive transformation
+    keep the nearest k eligible entries with stable ID tie breaks
+    sample using exp(-distance / temperature) * quality * novelty
+    transform and test the local path of the selected gesture
+    retry within budget, otherwise return a generic action
+each simulation frame
+    recheck ownership, collision, visible evidence and pending interruptions
+    advance elapsed time, consuming button edges once
+    return motion, aim and action requests to the intent builders
+```
+
+Start with at most 64 candidate evaluations, 8 nearest neighbors and 2 geometry attempts per query. Scale continuous differences by robust per-feature ranges with a positive floor. Use wrapped angles, categorical mismatches and normalized weighted mean distance. Require positive temperature and a minimum set of known features. Fall back on empty or zero-weight sets. Use a seeded per-bot random stream and stable iteration order.
+
+Store horizontal steps in target-relative axes for combat and path-relative axes for travel. Reconstruct the basis from current perceived bearing or path tangent. Mirror lateral motion, lean and angular residuals together only where legal. Start with time scale 0.85–1.15. Preserve engine speed, weapon cadence and jump physics. Trace the player hull and check footing, headroom, lean space and navigation reachability. Refuse routes through walls, closed doors or unsafe drops. Replan on obstruction. Never teleport or overwrite world positions.
+
+## 6. Combat and ordinary movement
+
+### Aim, attention and timing
+
+Use current perception as the sole input for enemy state. Gate detection by exposure, angular eccentricity, movement, occlusion, distraction and existing profile skill. Maintain one focus, competing cues and a pending switch time. A stimulus must first be perceived. Schedule a reaction once per meaningful change. Account for delays already imposed by spotting. A newly perceived hazard outranks normal plans when its response is ready. A bot can notice a grenade too late. Stop physically invalid movement immediately.
+
+Track a delayed perceived target estimate with finite angular speed and acceleration. Sample acquisition, overshoot, correction, tracking lag, trigger delay and recoil compensation as related gestures. Add residuals relative to the live aim solution, never absolute recorded world angles. Perturb accuracy during movement changes where supported. Preserve weapon spread. Retire duplicated artificial aim scatter once the motor model covers that context. Do not apply a second smoothing pass to a completed turn.
+
+On contact loss, retain last known position, uncertainty and elapsed time. Choose among holding an exit, searching alternative sides, chasing a visibly wounded target, flanking or disengaging. Never update from an unseen transform. A short break in visibility should not reset all recognition. Permit brief follow-through after loss or elimination. Stop on invalid weapon state, script takeover or a friendly crossing the firing line.
+
+### Weapons, cover and interruptions
+
+| Context | Joint behavior to learn |
+| --- | --- |
+| Bolt-action and semi-automatic rifles | Exposure, cycling, cadence, correction between shots |
+| SMGs and automatic rifles | Approach, lateral tracking, burst length, recoil and pauses |
+| Scoped weapons | Settling time, sight lines, re-peeking and relocation |
+| Shotguns and pistols | Closing distance, urgent swaps, panic and finishing attempts |
+| Launchers and grenades | Observed lead, legal trajectory, timing and safe clearance using actual mod rules |
+
+Keep engine checks for ammo, fire mode, switching, reload, cooldown and use. Gate attack requests independently of aim playback. A recorded button edge never guarantees a shot. Use generic weapon handling for unknown classes.
+
+For a peek, find reachable cover, verify that an eye or lean offset exposes a plausible sight line, approach, expose, aim or fire, retreat and wait. Recheck cover before repeating. After incoming damage vary side, height or location. Preserve bounded mistakes such as exposing too long. Limit repeated failed actions and invalidate plans that make no progress.
+
+Handle changes through three interruption paths. Cancel illegal steps immediately. Defer a perceived tactical change until its sampled response time. Finish a short committed gesture when still safe and useful. Recompute from the current pose after an interruption. Discard stale attack edges and pending target IDs. No autonomous return to a point on a prerecorded track.
+
+### Patrol and exploration
+
+Keep destination choice and pathfinding autonomous. Learn spatial preferences from human visits, directed traversals, pauses, gaze, stance, jumps, shortcuts, defensive locations and successful passages. Aggregate into bounded map cells or navigation regions with elevation separation. Keep separate counters for exposure and frequency so a busy crossing is not automatically considered dangerous. Reject impossible shortcuts using live reachability checks.
+
+Score reachable routes using travel cost, task urgency, human preference, temporary risk, congestion and recent reuse. Bound learned bonuses so loops cannot indefinitely improve a route. Encourage different approaches by nearby allies while allowing deliberate group pushes. Draw local motion for running, checking behind, lean, door entry, stair movement, quiet listening, scanning windows and investigating sounds. A player may occasionally jump, switch weapons or look at a fallen enemy when supported by data and safe for the current task.
+
+## 7. Memory, style and team play
+
+| Lifetime | State and reset rules |
+| --- | --- |
+| Frame or gesture | Bounded local motion and button edges. Release on cancellation. |
+| Encounter or life | Attention, contact estimates, active feints, pressure and short-term commitments. Clear invalid entity references immediately. |
+| Match | Approximate dangerous crossings, prior death circumstances, temporary confidence, frustration and perceived opponent habits. Keep appropriate danger through respawn. Remove opponent-specific evidence on disconnect or slot reuse. Reset on match end. |
+| Across maps and restarts | Stable bot style seed and base traits, shared aggregate model and compatible map knowledge. Never persist current player locations or transient opponent identity. |
+
+Derive a deterministic seed from configured bot identity and a server seed. Persist the selected base traits for that bot across model updates. Use the existing difficulty settings to condition reaction, tracking, mistakes and tactical competence. Treat rookie through expert as behavioral descriptions, without requiring new menu values. Preserve perceptual limits at every level. Weapon specialization, aggression, caution, camping, cooperation and lean frequency vary independently of skill where data supports it.
+
+Stress rises with perceived surprise, injury, multiple threats, low ammunition or a near miss. Decay toward baseline over time. Bound its effect on tracking, hesitation and retreat. Kills and repeated deaths can temporarily change risk tolerance, weapon choice or desire to revisit a location. No permanent drift toward a single winning style.
+
+- Associate repeated sightings and deaths with approximate places. Pre-aim a familiar window or avoid an exposed street. Never reveal an unseen killer's location. Allow extended camping, intermittent checks, relocation, occasional baiting and feigned retreats when evidence supports them.
+- Use only audible cues and elapsed time for footsteps, reloads and explosions. Learn to walk quietly, stop to listen or move under masking noise. No access to an opponent's private ammo counter.
+- Coordinate through visible actions, team reservations and plausible delayed, imprecise reports. Radio messages are optional, rate-limited and respect game settings. No instantaneous shared enemy list. Permit imperfect covering, flanking, following and support during reloads.
+- Condition strategy on publicly available score, time, survivors and objectives. In free-for-all disable team coordination. In team deathmatch support allies and distribute routes. In round play value survival. In objective modes prioritize planting, defense and defusal. In Tug of War favor progression and defense. In Liberation consider rescue and guarding. Consume verified map or script affordances. If an interaction is not exposed, honor script orders and use ordinary navigation. Never assume every map provides an autonomous objective planner.
+
+## 8. Operations and budgets
+
+Proposed `botlearn` commands are server administrator operations. Keep `botseq record`, `play`, `stop`, `cancel` and `list` for explicit diagnostics. Provide readable inspection of binary records. Retire generator commands and obsolete autonomous patrol diagnostics. Preserve useful single-source look diagnostics without adding comparative scoring.
+
+| Operation | Contract |
+| --- | --- |
+| `status`, `stats [weapon]`, `profiles` | Report generation, resource counters, coverage, provenance, confidence, skips and aggregate style information. |
+| `inspect <bot>` | Show focus, stress, intent, selected gesture, distance, remaining time and fallback reason to the administrator only. Off by default. |
+| `freeze`, `resume` | Suspend capture and updates, discard pending raw windows and keep serving the current model. Resume with fresh windows. Preserve administrator policy across restarts. |
+| `validate`, `export`, `import` | Check structure and invariants. Export portable aggregates and approved fragments, excluding raw sessions and local identity. Stage compatible imports before publication. |
+| `rollback`, `reset` | Restore a verified generation or return to an empty model. Require explicit destructive intent for reset and keep manual recordings out of scope. |
+
+Keep resource limits, raw retention and collection policy configurable. Reconcile `g_bot_autorecord` with that single policy during migration. Preserve a diagnostic-only bot capture path. Running without collection must still allow use of an imported model. Document command permissions and active defaults with the implementation.
+
+| Initial target | Enforcement and measurement |
+| --- | --- |
+| 64 MiB additional shared memory | Account for rings, indices, vectors, allocator capacity, staging and pinned generations. Report per-bot state separately. Share unchanged blocks between generations. |
+| 250 MiB total managed storage | Count staging, protected recordings, snapshots and optional raw data. Enforce byte limits before writes. |
+| 20,000 retained gestures | Enforce both count and byte caps. Whichever fills first wins. |
+| Under 1 ms mean extra work per server frame with 32 bots | Instrument capture, analysis, queries, adaptation and publication. Measure paired runs under identical map, tick rate and scripted load. Report mean, p95, worst frame and machine details. |
+| 5–10 searches per second per bot | Stagger by bot identity. Advance current motion and safety checks every frame. |
+
+Use bounded work queues on the game thread. Amortize analysis, indexing, validation and file writes. Avoid full-library scans during play. Under pressure defer training and persistence, reduce query frequency, then use generic decisions. Reject excess windows with counted reasons. Do not drop safety checks or block a frame waiting for a model. These targets require measurement. They are not existing benchmarks.
+
+## 9. Delivery plan and acceptance tests
+
+Each row is a separately buildable, playable change. Integrate in order. Dependencies identify the capabilities each stage consumes. Until a replacement passes its technical checks, keep the corresponding generic behavior available internally.
+
+| Stage | Work and dependencies | Exit checks |
+| --- | --- | --- |
+| 01. Recording foundation | Extract `MakeOutline`, `OutlineDistance` and their types from `BotTakeGenerator` while route rotation needs them. Remove `playerbot_take_generator.*`, `playerbot_take_synth.*`, synthesis route collection, command dispatch, help and unused parameters. Implement the shared container and migrate manual and automatic reads and writes together. | Round-trip a jump, lean and button edges. Play a new recording. Rotate at a small cap. Ignore old files without modifying them. Confirm no dangling generator references and normal autonomous play on an empty map. |
+| 02. Human observation | On 01, attach synchronized context and event collection before patrol filtering. Bound rings and split windows. | Capture a stationary duel, short death, dry fire, weapon swap, delayed projectile and environmental damage. Verify event attribution, unknown labels, slot reuse and no training contributions from bots. |
+| 03. Learning and storage | On 02, implement phases, conditional counts, style aggregation, decay, session limits, snapshots and administrative lifecycle. | Check batch equivalence with a fixed clock, support backoff, freeze, restart, export, incompatible import, full disk, truncated snapshot and rollback. |
+| 04. Gesture library | On 03, index, search, mirror, resample and adapt fragments. | Deterministic seeded selections, preserved edges, legal mirrored lean, missing features, invalid floor, blocked route and safe eviction during playback. |
+| 05. Aim and reaction | On 03–04, integrate tracking, reaction timers and target switches into perception and rotation. | Exercise lateral reversals, low cover, brief occlusion, lost targets, surprise and two simultaneous threats. Verify no hidden tracking, duplicate reaction delay or doubled scatter. |
+| 06. Combat motion | On 04–05, add strafes, hit reactions, cover entry, peek cycles, reloads and weapon changes. | Exercise a blocked retreat, grenade, interrupted reload, friendly crossing and death mid-gesture. Verify legal fire cadence and released controls. |
+| 07. Autonomous travel | On 03–04 and 06, add map preferences, local travel gestures and gaze. Replace autonomous whole-take starts and resume. | Traverse stairs, doors and corners, investigate a sound, break off to fight and resume from current position. Repeat on an unseen map. Manual playback still works. |
+| 08. Tactical choices | On 05–07, implement holding, pursuit, flank, quiet approach, relocation and bounded feints. | Check alternative exits, suspected sniper window, sound-only pursuit and repeated failed peeks. No infinite retries or knowledge of unseen movement. |
+| 09. Attention and style | On 03, 05 and 08, extend basic perception with divided attention, stable traits and temporary stress. | Verify stable identity across restart, independent skill and style, reaction under surprise, gradual recovery and reset of temporary state. |
+| 10. Danger and adaptation | On 07–09, extend beliefs with individual danger and temporary opponent habits. | Repeat a death at a crossing, respawn, disconnect the suspected opponent, reuse the slot and end the match. Check each memory lifetime. |
+| 11. Team and objectives | On 08–10, integrate delayed reports, route allocation, mode policy and script interactions. | Exercise solo, team, round and objective play, expansion modes where assets permit, a script-controlled bot and an unsupported custom objective. Verify no team reports in free-for-all. |
+| 12. Consolidation | On all earlier stages, retire obsolete takeover and resume code, redundant gaze and pause heuristics, duplicated scatter, dead variables and stale references. Retain generic fallbacks and manual tools. | Run the full technical suite, 32-bot profiling, long-running quota tests, map rotation and restart tests. Verify an empty model, frozen collection, corrupt storage and partial coverage remain playable. |
+
+### Implementation and verification workflow
+
+1. Read the current controller guidance and run `just --list`. Keep movement side effects within the existing allowlist. Refresh CMake with `just reconfigure` after adding or removing translation units. Use `just bots` for guarded builds and `just check-bots` for guarded builds, CTest and whitespace checks.
+2. Add deterministic fixtures to the project's test setup for pure data, decoding, weighting, geometry and time advancement. Include malformed lengths, unsupported versions, overflow, non-finite numbers, missing sections, invalid local IDs and discontinuities. Fuzz only the local data parser with bounded synthetic fixtures if needed.
+3. Exercise an isolated server with `just server-clean dm/mohdm4 1` when original assets are available. Also use `dm/mohdm3` and `dm/mohdm6`, then team, objective, expansion and custom fixtures with appropriate assets and game types. Never write test data to production. Record skipped environments explicitly.
+4. For each stage report build status, deterministic fixture results, maps and rules exercised, resource counters, unresolved failures and fallback behavior. Verify original clients and script orders still work. Do not use kill counts or a human-likeness score as release gates.
+5. Update controller documentation and command help as code changes land. Keep this design distinct from the list of implemented features.
