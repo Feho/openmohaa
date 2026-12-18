@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #pragma once
 
 #include "playerbot_combat_aim.h"
+#include "playerbot_combat_motion.h"
 #include "player.h"
 #include "navigate.h"
 #include "navigation_path.h"
@@ -150,6 +151,7 @@ public:
     void SetControlledEntity(Player *newEntity);
 
     void MoveThink(usercmd_t& botcmd);
+    void ApplyMotion(usercmd_t& cmd, const BotLearn::MotionRequest& request, float view);
 
     bool AvoidPath(
         Vector         vPos,
@@ -321,6 +323,7 @@ struct BotCombatState {
     int    lastBurstTime        = 0;        // When last burst fire pause started
     int    lastSeenTime         = 0;        // When enemy was last seen
     BotLearn::Reaction                        reaction;
+    BotLearn::Motion                          motion;
     BotLearn::Aim                             aim;
     BotLearn::PendingFocus<SafePtr<Sentient>> challenger;
     int                                       spotSince = 0, nextScan = 0;
@@ -716,6 +719,8 @@ struct BotPerceptionSnapshot {
 };
 
 struct BotCombatIntent {
+    BotLearn::MotionRequest motion;
+    bool switchEmpty = false;
     BotEngagementMode  mode;
     BotMoveRequestType moveType;
     BotStuckPolicy     stuckPolicy;
@@ -737,6 +742,8 @@ struct BotCombatIntent {
 
     void reset()
     {
+        motion = {};
+        switchEmpty = false;
         mode                = BotEngagementMode::None;
         moveType            = BotMoveRequestType::None;
         stuckPolicy         = BotStuckPolicy::TrackAndGiveUp;
@@ -825,6 +832,8 @@ struct BotTacticalIntent {
 };
 
 struct BotResolvedCommand {
+    BotLearn::MotionRequest motion;
+    bool switchEmpty = false;
     BotEngagementMode  engagementMode;
     BotTacticalMode    tacticalMode;
     BotHazardMode      hazardMode;
@@ -851,6 +860,8 @@ struct BotResolvedCommand {
 
     void reset()
     {
+        motion = {};
+        switchEmpty = false;
         engagementMode      = BotEngagementMode::None;
         tacticalMode        = BotTacticalMode::None;
         hazardMode          = BotHazardMode::None;
@@ -930,7 +941,7 @@ private:
     DelegateHandle delegateHandle_spawned;
 
 private:
-    Weapon *FindWeaponWithAmmo(void);
+    Weapon *FindWeaponWithAmmo(Weapon *exclude = nullptr);
     Weapon *FindMeleeWeapon(void);
     void    UseWeaponWithAmmo(void);
     void    ApplyProfilePrimaryWeapon(bool force = false);
@@ -977,7 +988,7 @@ private:
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
     int         CombatReactionDelay();
     bool        FriendlyInLineOfFire() const;
-    bool        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target);
+    bool        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(const Vector& targetPos);
     bool        IsMovementScripted(void) const;
     bool        IsInvestigating(void) const;

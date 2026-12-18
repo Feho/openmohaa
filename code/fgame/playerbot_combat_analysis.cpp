@@ -25,7 +25,7 @@ namespace BotLearn
             }
         }
 
-        const Record *sample = nullptr, *contact = nullptr;
+        const Record *sample = nullptr, *contact = nullptr, *armed = nullptr;
         Action        previous = Action::None, history = Action::None;
         int           underFire = -1, sound = -1, resolved = -1, fired = -1, next = -1, contested = -1, reentry = -1;
         Source        opponent = Source::Unknown;
@@ -89,6 +89,11 @@ namespace BotLearn
                     pose = &sample->state;
                 }
             } else if (r.kind == Kind::Switch) {
+                // Holstering can leave a short interval without an active weapon.
+                if (!armed || !s.weapon || armed->state.weapon == s.weapon || now - armed->time > 1000) {
+                    continue;
+                }
+                pose   = &armed->state;
                 action = Action::Switch;
             } else if (r.kind == Kind::Reload && s.reloading) {
                 action = Action::Reload;
@@ -99,6 +104,9 @@ namespace BotLearn
                     arrival = (sample->state.forward || sample->state.right) && !s.forward && !s.right;
                 }
                 sample = &r;
+                if (s.weapon) {
+                    armed = sample;
+                }
                 if (!std::isfinite(turn) || !std::isfinite(climb)) {
                     continue;
                 }

@@ -69,6 +69,7 @@ namespace BotLearn
 
     public:
         void                      Interrupt();
+        void                      ReleaseCorrection() { plan.reset(); }
         BotCapture::Point         Observe(int now, BotCapture::Point point, bool headOnly, int lag);
         std::optional<Correction> Advance(const Model& model, Query q, int now, uint32_t& seed, Reaction& reaction);
     };

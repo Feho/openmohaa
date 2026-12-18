@@ -905,6 +905,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
     m_enemy.visible = best != nullptr;
     if (best) {
         if (current != best) {
+            m_combat.motion.Interrupt();
             m_combat.aim.Interrupt();
             m_combat.aimOffset = m_combat.aimOffsetTarget = vec_zero;
             m_combat.aimRaise = m_combat.aimRaiseTarget = 0;
@@ -1270,7 +1271,7 @@ bool BotController::CheckWindows(Vector *outWindowPos, Vector *outLookDir)
     return false;
 }
 
-bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target)
+bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion)
 {
     const int now = level.inttime;
     if (m_scriptControl.hasLookTarget || now < m_combat.reaction.turnAt) {
@@ -1281,11 +1282,14 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
     }
 
     const int lag     = Q_clamp_int(int(m_profile.reactionMinDelay * 400), 50, 150);
-    auto      point   = m_combat.aim.Observe(now, {target.x, target.y, target.z}, m_enemy.headOnly, lag);
+    BotCapture::Point point {target.x, target.y, target.z};
+    if (m_enemy.visible) {
+        point = m_combat.aim.Observe(now, point, m_enemy.headOnly, lag);
+    }
     intent.aimType    = BotAimDirective::AimAtPoint;
     intent.aimTarget  = Vector(point.x, point.y, point.z);
     const auto& model = BotLearn::Active();
-    if (!model.gestures.Count()) {
+    if (!model.gestures.Count() && model.buckets.empty()) {
         return false;
     }
     Vector          delta  = intent.aimTarget - controlledEnt->EyePosition();
@@ -1309,6 +1313,55 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
     if (ammo >= 0) {
         f.ammo = ammo;
         f.known |= BotLearn::Features::Ammo;
+    }
+    if (allowMotion) {
+        auto&                 motion = m_combat.motion;
+        const float           basis  = motion.Basis(angles[YAW]);
+        const auto            origin = controlledEnt->origin;
+        BotLearn::MotionFrame frame {
+            now,
+            level.intframetime,
+            origin.x,
+            origin.y,
+            angles[YAW],
+            controlledEnt->GetViewAngles()[YAW],
+            sv_runspeed->value,
+            m_enemy.visible,
+            m_reaction.damageTime >= 0 && m_reaction.damageAt < 0 && now - m_reaction.damageTime < 650
+        };
+        auto sight = [&](const BotLearn::Step& offset)
+        {
+            Vector forward, right;
+            Vector(0, basis, 0).AngleVectors(&forward, &right);
+            Vector eye = controlledEnt->EyePosition() + forward * offset.along + right * offset.lateral;
+            auto hit = G_Trace(eye, vec_zero, vec_zero, intent.aimTarget, controlledEnt, MASK_SOLID, false, "BotPeek");
+            return !hit.startsolid && hit.fraction == 1;
+        };
+        intent.motion = motion.Advance(
+            model, query, frame, m_combat.aimSeed, BotLearn::CheckRoute(*controlledEnt, movement, basis), sight
+        );
+        if (intent.motion.id) {
+            m_combat.aim.ReleaseCorrection();
+            auto& step = intent.motion.step;
+            if (m_enemy.visible) {
+                intent.aimType   = BotAimDirective::TrackAngles;
+                intent.aimAngles = angles + Vector(m_enemy.headOnly ? 0.f : step.pitch, step.yaw, 0);
+            }
+            if (g_bot_debug_reaction->integer >= 2) {
+                gi.Printf(
+                    "BOT %d motion gesture %u step %.1f %.1f equipment %d\n",
+                    controlledEnt->entnum,
+                    intent.motion.id,
+                    step.along,
+                    step.lateral,
+                    int(intent.motion.equipment)
+                );
+            }
+            return true;
+        }
+    }
+    if (!m_enemy.visible) {
+        return false;
     }
     auto correction = m_combat.aim.Advance(model, query, now, m_combat.aimSeed, m_combat.reaction);
     if (!correction) {
@@ -1334,6 +1387,18 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
     BotCombatIntent intent;
     intent.reset();
 
+    BotLearn::MotionControl control {
+        snapshot.attackActive && m_enemy.enemy && m_combat.reaction.Ready(level.inttime),
+        snapshot.grenadeActive,
+        snapshot.sequenceActive,
+        snapshot.overwatchActive,
+        IsScriptControlled() || m_scriptControl.reloadRequested,
+        controlledEnt->GetLadder() != nullptr
+    };
+    const bool permit = control.Permitted();
+    if (!permit) {
+        m_combat.motion.Interrupt();
+    }
     if (snapshot.attackActive) {
         bool    bMelee     = false;
         bool    bCanSee    = false;
@@ -1349,6 +1414,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         intent.stuckPolicy = BotStuckPolicy::Ignore;
 
         if (!m_enemy.enemy || !IsValidEnemy(m_enemy.enemy)) {
+            m_combat.motion.Interrupt();
             if (level.inttime < m_combat.attackStopAimTime && m_enemy.lastPos != vec_zero) {
                 intent.aimType      = BotAimDirective::AimAtPoint;
                 intent.aimTarget    = m_enemy.lastAim;
@@ -1366,6 +1432,17 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         fDistanceSquared = (m_enemy.lastPos - controlledEnt->origin).lengthSquared();
         bCanSee          = m_enemy.visible;
         bool motorAim    = false;
+        const bool allowMotion = permit && pWeap && !controlledEnt->GetNewActiveWeapon()
+                              && (pWeap->GetState() == WEAPON_READY || pWeap->GetState() == WEAPON_FIRING)
+                              && (pWeap->GetWeaponClass()
+                                  & (WEAPON_CLASS_PISTOL | WEAPON_CLASS_RIFLE | WEAPON_CLASS_SMG | WEAPON_CLASS_MG))
+                              && pWeap->GetMaxFireMovement() >= 1 && pWeap->HasAmmo(FIRE_PRIMARY)
+                              && !BotLearn::Active().buckets.empty();
+        if (!allowMotion) {
+            m_combat.motion.Interrupt();
+        } else if (!bCanSee && m_combat.motion.Active()) {
+            AdvanceCombatAim(intent, pWeap, m_enemy.lastAim, true);
+        }
         if (bCanSee) {
             intent.visibleEnemy = true;
             if (!pWeap || (pWeap->GetState() != WEAPON_READY && pWeap->GetState() != WEAPON_FIRING)
@@ -1377,7 +1454,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 }
                 return intent;
             }
-            motorAim   = AdvanceCombatAim(intent, pWeap, m_enemy.lastAim);
+            motorAim   = AdvanceCombatAim(intent, pWeap, m_enemy.lastAim, allowMotion);
             bCanAttack = m_combat.reaction.Ready(level.inttime) && !m_scriptControl.hasLookTarget
                       && GetHorizontalViewOffset(m_enemy.lastAim) < 30;
 
@@ -1408,9 +1485,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                     controlledEnt->ZoomOff();
 
                     if (level.inttime > m_combat.lastWeaponSwitchTime + 500) {
-                        m_combat.lastWeaponSwitchTime = level.inttime;
-                        Event ev;
-                        controlledEnt->SelectNextWeapon(&ev);
+                        intent.switchEmpty = true;
                     }
                 } else {
                     // Fire at visible targets regardless of the weapon's configured range.
@@ -1527,6 +1602,25 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 intent.aimTarget = m_enemy.lastAim;
             } else {
                 intent.aimType = BotAimDirective::AimAlongPath;
+            }
+        }
+
+        if (intent.motion.id || intent.motion.equipment != BotLearn::Action::None) {
+            if (bMelee || bNoMove) {
+                m_combat.motion.Interrupt();
+                intent.motion = {};
+            } else {
+                if (intent.motion.pauseFire) {
+                    intent.attackLeft = intent.attackRight = BotButtonAction::Clear;
+                    intent.updatedLastFireTime             = false;
+                }
+                if (intent.motion.id) {
+                    m_combat.standingStill  = false;
+                    m_combat.losRecoverPos  = vec_zero;
+                    m_combat.losRecoverTime = 0;
+                    intent.moveClearReason  = BotMoveClearReason::CombatStop;
+                    return intent;
+                }
             }
         }
 
@@ -3182,6 +3276,12 @@ BotResolvedCommand BotController::ResolveIntents(
     }
 
     if (combat.mode != BotEngagementMode::None) {
+        resolved.switchEmpty = combat.switchEmpty;
+        if ((combat.motion.id || combat.motion.equipment != BotLearn::Action::None)
+            && hazard.mode == BotHazardMode::None && !tactical.lockPosition && !tactical.sequence.direct
+            && tactical.moveType == BotMoveRequestType::None) {
+            resolved.motion = combat.motion;
+        }
         resolved.engagementMode      = combat.mode;
         resolved.attackLeft          = combat.attackLeft;
         resolved.attackRight         = combat.attackRight;
@@ -3205,6 +3305,16 @@ BotResolvedCommand BotController::ResolveIntents(
             resolved.aimTarget = combat.aimTarget;
             resolved.aimAngles = combat.aimAngles;
         }
+    }
+
+    if (resolved.motion.id) {
+        auto& step       = resolved.motion.step;
+        resolved.run     = step.held & BUTTON_RUN;
+        resolved.leanDir = step.held & BUTTON_LEAN_LEFT ? -1 : step.held & BUTTON_LEAN_RIGHT ? 1 : 0;
+        resolved.upmove  = step.stance ? -127 : 0;
+        resolved.reload  = false;
+    } else if (combat.motion.id) {
+        m_combat.motion.Interrupt();
     }
 
     // Idle patrol always has an aim, so a short look has to replace it to be visible at all.
@@ -3468,14 +3578,37 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
     }
 
     if (!command.sequence.direct) {
-        movement.MoveThink(m_botCmd);
+        if (!command.motion.id) {
+            movement.MoveThink(m_botCmd);
+        }
         if (command.aimType != BotAimDirective::PlayAngles && command.aimType != BotAimDirective::TrackAngles) {
             rotation.TurnThink(m_botCmd, m_botEyes);
+        }
+        if (command.motion.id) {
+            // Turning changes the lean hull even if the displacement stays fixed.
+            if (command.leanDir) {
+                auto check = BotLearn::CheckRoute(*controlledEnt, movement, command.motion.basis);
+                auto step  = command.motion.step;
+                step.yaw   = m_botEyes.angles[YAW] - command.motion.basis;
+                if (!check || !check({}, step, false)) {
+                    m_combat.motion.Interrupt();
+                    m_botCmd.buttons = 0;
+                    m_botCmd.forwardmove = m_botCmd.rightmove = m_botCmd.upmove = 0;
+                    return;
+                }
+            }
+            movement.ApplyMotion(m_botCmd, command.motion, m_botEyes.angles[YAW]);
         }
     }
 
     // Test the final view, including any script override, before passing fire to the engine.
-    const bool blocked = command.visibleEnemy && command.updatedLastFireTime && FriendlyInLineOfFire();
+    bool blocked = command.visibleEnemy && command.updatedLastFireTime && FriendlyInLineOfFire();
+    if (command.motion.id && command.updatedLastFireTime) {
+        auto *weapon = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
+        blocked      = !command.motion.AllowsFire(
+            command.visibleEnemy, blocked, weapon && weapon->ReadyToFire(FIRE_PRIMARY, false)
+        );
+    }
     ApplyButtonAction(
         BUTTON_ATTACKLEFT, blocked && !m_scriptControl.primaryFire ? BotButtonAction::Clear : command.attackLeft
     );
@@ -3488,7 +3621,24 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         m_iLastFireTime = level.inttime;
     }
 
-    if (command.reload) {
+    if (command.switchEmpty && !controlledEnt->GetNewActiveWeapon()) {
+        m_combat.lastWeaponSwitchTime = level.inttime;
+        Event ev;
+        controlledEnt->SelectNextWeapon(&ev);
+    } else if (command.motion.equipment != BotLearn::Action::None) {
+        Weapon *current = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
+        if (current && current->GetState() == WEAPON_READY && !controlledEnt->GetNewActiveWeapon()) {
+            if (command.motion.equipment == BotLearn::Action::Reload && current->CheckReload(FIRE_PRIMARY)) {
+                SendCommand("reload");
+            } else if (command.motion.equipment == BotLearn::Action::Switch
+                       && level.inttime > m_combat.lastWeaponSwitchTime + 1500) {
+                if (auto *next = FindWeaponWithAmmo(current)) {
+                    m_combat.lastWeaponSwitchTime = level.inttime;
+                    controlledEnt->useWeapon(next, WEAPON_MAIN);
+                }
+            }
+        }
+    } else if (command.reload) {
         CheckReload();
     }
 }
@@ -3498,6 +3648,7 @@ void BotController::UpdateBotStates(void)
     m_botCmd.serverTime = level.svsTime;
 
     if (g_bot_manualmove->integer) {
+        m_combat.motion.Interrupt();
         m_combat.aim.Interrupt();
         StopSequence("g_bot_manualmove is set");
         m_botCmd.buttons     = 0;
@@ -3511,6 +3662,8 @@ void BotController::UpdateBotStates(void)
         float time;
 
         ClearEnemy();
+        m_botCmd.buttons     = 0;
+        m_botCmd.forwardmove = m_botCmd.rightmove = m_botCmd.upmove = 0;
         StopSequence("the bot left its team");
 
         // Add some delay to avoid telefragging
@@ -3531,6 +3684,9 @@ void BotController::UpdateBotStates(void)
         AbandonPatrolTakeResume("died");
         StopSequence("the bot died");
 
+        m_combat.motion.Interrupt();
+        m_botCmd.forwardmove = m_botCmd.rightmove = m_botCmd.upmove = 0;
+        m_botCmd.buttons &= BUTTON_ATTACKLEFT;
         // The bot should respawn
         m_botCmd.buttons ^= BUTTON_ATTACKLEFT;
         return;
@@ -3570,7 +3726,9 @@ void BotController::UpdateBotStates(void)
             m_botCmd.buttons &= ~BUTTON_USE;
         }
     } else {
-        RestoreStance();
+        if (!command.motion.id) {
+            RestoreStance();
+        }
         if (!ScriptControlsUse()) {
             CheckUse();
         }
@@ -4269,6 +4427,7 @@ void BotController::ClearEnemy(void)
     m_combat.attackStopAimTime = 0;
     m_combat.reaction          = {};
     m_combat.challenger.target = nullptr;
+    m_combat.motion.Interrupt();
     m_combat.aim.Interrupt();
     m_enemy.visible            = false;
     m_enemy.lastAim            = vec_zero;
@@ -4280,7 +4439,7 @@ void BotController::ClearEnemy(void)
     m_enemy.lastPos            = vec_zero;
 }
 
-Weapon *BotController::FindWeaponWithAmmo()
+Weapon *BotController::FindWeaponWithAmmo(Weapon *exclude)
 {
     Weapon               *next;
     int                   n;
@@ -4303,7 +4462,13 @@ Weapon *BotController::FindWeaponWithAmmo()
             continue;
         }
 
-        if (next->GetWeaponClass() & WEAPON_CLASS_THROWABLE) {
+        if (exclude
+            && !(
+                next->GetWeaponClass() & (WEAPON_CLASS_PISTOL | WEAPON_CLASS_RIFLE | WEAPON_CLASS_SMG | WEAPON_CLASS_MG)
+            )) {
+            continue;
+        }
+        if (next == exclude || (next->GetWeaponClass() & WEAPON_CLASS_THROWABLE)) {
             continue;
         }
 
@@ -4439,6 +4604,7 @@ void BotController::Killed(const Event& ev)
 {
     Entity *attacker;
 
+    m_combat.motion.Interrupt();
     m_combat.aim.Interrupt();
     AbandonPatrolTakeResume("died");
     StopSequence("the bot died");
@@ -4518,9 +4684,6 @@ void BotController::Damaged(const Event& ev)
     }
 
     if (sentAttacker) {
-        if (m_enemy.visible && sentAttacker == m_enemy.enemy) {
-            return;
-        }
         if (sentAttacker == m_reaction.damageSource && level.inttime - m_reaction.damageTime < 750) {
             return;
         }
@@ -4560,6 +4723,7 @@ void BotController::GotKill(const Event& ev)
     m_enemy.enemy       = NULL;
     m_enemy.visible            = false;
     m_combat.challenger.target = nullptr;
+    m_combat.motion.Interrupt();
     m_combat.aim.Interrupt();
     ResetPassiveSpotAwareness();
     EndInvestigation("got a kill", false);

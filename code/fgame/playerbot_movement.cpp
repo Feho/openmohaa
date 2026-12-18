@@ -1535,3 +1535,20 @@ BotLearn::Clearance BotLearn::CheckRoute(Player& player, BotMovement& movement, 
         return !last || (!movement.IsPositionBanned(end) && movement.CanMoveTo(end));
     };
 }
+
+void BotMovement::ApplyMotion(usercmd_t& cmd, const BotLearn::MotionRequest& request, float view)
+{
+    static_assert(BUTTON_RUN == 4 && BUTTON_ATTACKLEFT == 1);
+    if (ApplyPlayerYield(cmd)) {
+        cmd.buttons &= ~(BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT);
+        cmd.upmove = 0;
+        return;
+    }
+    Vector forward, right, facing, side;
+    Vector(0, request.basis, 0).AngleVectors(&forward, &right);
+    Vector(0, view, 0).AngleVectors(&facing, &side);
+    Vector delta    = forward * request.step.along + right * request.step.lateral;
+    float  scale    = 127.f / (sv_runspeed->value * level.intframetime * .001f);
+    cmd.forwardmove = Q_clamp_int(int((delta * facing) * scale), -127, 127);
+    cmd.rightmove   = Q_clamp_int(int((delta * side) * scale), -127, 127);
+}
