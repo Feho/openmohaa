@@ -328,9 +328,7 @@ extern cvar_t *g_bot_initial_spawn_delay;
 extern cvar_t *g_bot_manualmove;
 
 // Added in OPM
-//  Combat strafing and grenade avoidance cvars
-extern cvar_t *g_bot_strafe_interval;
-extern cvar_t *g_bot_strafe_random_interval;
+//  Grenade avoidance and aim interpolation
 extern cvar_t *g_bot_grenade_avoid_radius;
 extern cvar_t *g_bot_aim_lerp_speed;
 
@@ -354,7 +352,6 @@ extern cvar_t *g_bot_debug_beliefs;
 extern cvar_t *g_bot_debug_reaction;
 extern cvar_t *g_bot_debug_state;
 extern cvar_t *g_bot_tactical_commit_ms;
-extern cvar_t *g_bot_tactical_break_dist;
 extern cvar_t *g_bot_tactical_min_score;
 extern cvar_t *g_bot_tactical_min_reach;
 extern cvar_t *g_bot_debug_tactical_spots;
@@ -365,6 +362,7 @@ extern cvar_t *g_bot_investigate_max;
 extern cvar_t *g_bot_investigate_radius;
 extern cvar_t *g_bot_look_clips;
 extern cvar_t *g_bot_run_gaze;
+extern cvar_t *g_bot_use_learning;
 
 // Added in OPM
 //  Automatic recording and replay settings

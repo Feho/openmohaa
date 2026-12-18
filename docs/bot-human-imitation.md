@@ -1,6 +1,6 @@
 # Human gameplay imitation for multiplayer bots
 
-**Progress** — 11 of 12 stages implemented. **Stage 12, Consolidation, is next.** Stage 02 verification is complete for the agreed scope. See the [delivery tracker](#9-delivery-plan-and-acceptance-tests) for dependencies, exit checks and remaining verification.
+**Progress** — 12 of 12 stages implemented. [Stage 12 verification](#stage-12-verification) includes the 32-bot measurements and remaining live checks. Stage 02 verification is complete for the agreed scope. See the [delivery tracker](#9-delivery-plan-and-acceptance-tests) for dependencies, exit checks and remaining verification.
 
 The approved design uses baseline `764bed55`. Sections 1–8 describe the target behavior. The [operator guide](markdown/03-configuration/03-configuration-bots.md#recorded-sequences) describes the recording commands and defaults available today.
 
@@ -303,7 +303,7 @@ Each row is a separately buildable, playable change. Integrate in order. Depende
 | 09. Attention and style | Implemented, verification open | On 03, 05 and 08, extend basic perception with divided attention, stable traits, temporary stress and contextual walking and running. | Verify stable identity across restart, independent skill and style, reaction under surprise, gradual recovery and reset of temporary state. |
 | 10. Danger and adaptation | Implemented, verification open | On 07–09, extend beliefs with individual danger and temporary opponent habits. | Repeat a death at a crossing, respawn, disconnect the suspected opponent, reuse the slot and end the match. Check each memory lifetime. |
 | 11. Team and objectives | Implemented, verification open | On 08–10, integrate delayed reports, route allocation, mode policy and script interactions. | Exercise solo, team, round and objective play, expansion modes where assets permit, a script-controlled bot and an unsupported custom objective. Verify no team reports in free-for-all. |
-| 12. Consolidation | Planned | On all earlier stages, retire obsolete takeover and resume code, redundant gaze and pause heuristics, duplicated scatter, dead variables and stale references. Retain generic fallbacks and manual tools. | Run the full technical suite, 32-bot profiling, long-running quota tests, map rotation and restart tests. Verify an empty model, frozen collection, corrupt storage and partial coverage remain playable. |
+| 12. Consolidation | Implemented, verification open | On all earlier stages, retire obsolete takeover and resume code, redundant gaze and pause heuristics, duplicated scatter, dead variables and stale references. Retain generic fallbacks and manual tools. | Run the full technical suite, 32-bot profiling, long-running quota tests, map rotation and restart tests. Verify an empty model, frozen collection, corrupt storage and partial coverage remain playable. |
 
 ### Stage 01 verification
 
@@ -335,7 +335,7 @@ Each row is a separately buildable, playable change. Integrate in order. Depende
 - [x] The two-client run recorded 3,799 samples, 46 shots, 13 damage events and three deaths in 69 windows with no capture skips, overflow or eviction. Validated generation 4 and independently checked its export checksum and 610 buckets. Found 39 single-session fire-only buckets with unit weight and zero bot weight across the model. The learner reported 5,361 accepted updates, 24 skipped updates and zero failures after repeated manual saves.
 - [x] On Blutstein, generation 1 validated with 92 buckets and 11,678 bytes after 377 accepted updates, zero skips and zero failures. A new round loaded the same generation. A forced restart flushed pending work and validated generation 2 with 97 buckets under the same rules key.
 - [x] Truncated a copy of the active generation to 16 bytes. The dedicated server reported the damage, loaded the previous verified slot, imported the compatible export and rejected the same import after a weapon restriction changed.
-- [ ] Recheck long-session saturation and measure frame cost under production-sized libraries in Stage 12. Snapshot serialization, directory quota checks and writes currently run synchronously at publication. The 32-bot frame-time budget is unverified. Gesture retention and search start in Stage 04.
+- [ ] Verify long-session saturation with human capture. Stage 12 measured bot-only frame times and isolated synchronous publication costs separately.
 
 ### Stage 04 verification
 
@@ -404,6 +404,77 @@ Each row is a separately buildable, playable change. Integrate in order. Depende
 - [x] In isolated four-bot runs with capture off, FFA `dm/mohdm3` validated generation 9 under rules `9658152941218621531` and recorded 19 focus changes with zero team reports. TDM `dm/mohdm4` validated generation 14 under `9658078343802316891` and logged 12 queued reports and 11 receptions. Round play on the same map validated empty rules `434705520578455643`, logged seven queued reports and six receptions, then restarted the round. These are aggregate events across bots, not delivery rates.
 - [x] Custom `obj/Blutstein` validated empty rules `9658079938434754651`. Without map guidance bots patrolled and fought. Temporary guard orders yielded to scripted hold and look, resumed after release and ended on clear. A compass marker alone produced a guard assignment. Two bots reached temporary scripted defusal positions and activated two separate `trigger_use` callbacks. The test scripts ran only in the isolated overlay. Both test servers stopped. The copied model directories matched the originals after testing.
 - [ ] Verify a complete map-specific planting and defusal cycle, coordinated movement with human teammates, and frame cost with 32 bots. Expansion assets were unavailable for live Tug of War and Liberation tests. The custom fixture logged missing player model assets. The FFA map reported an unsupported `sunflare` world event during loading.
+
+### Stage 12 verification
+
+- [x] The guarded build, all 11 CTest suites and patch whitespace checks passed. The [aim fixture](../tests/bot_recording/aim.cpp) checks travel gaze priority and scatter eligibility. Generic scatter depends on a visible point directive. Reaction holds and learned corrections bypass it. Running glances fill unclaimed path views. Disabling them also disables the old random side scan. Arrival clips and generic pauses share one cooldown.
+- [x] Stage 07 removed autonomous whole-take starts and resume. Manual playback still clears the approach path when stopped. Removed duplicate overwatch flags, the unused look timestamp and three settings with no readers in the tree (`g_bot_strafe_interval`, `g_bot_strafe_random_interval`, `g_bot_tactical_break_dist`). BHI1 and the golden jump recording are unchanged.
+- [x] The [learning fixture](../tests/bot_recording/learning.cpp) reopens storage across 1,024 three-minute batches, equivalent to 51.2 simulated hours. A protected take and both slots survive 64 one-byte quota overruns. A separate disposable 3 MiB store rotated a copy of the TDM model for 512 publications, verifying the previous generation each time. The two snapshots and commits occupied 1,664,466 bytes.
+- [x] With no concurrent build, the 512 synchronous `Store::Publish` calls took 19.779 ms mean, 21.280 ms p95 and 24.175 ms worst. A separate run during compilation peaked at 73.633 ms, longer than one 20 Hz tick. These timings exclude observation analysis, batch merging and the controller frame.
+- [x] An empty four-bot TDM server validated generation zero and remained frozen across rotation from `dm/mohdm4` to `dm/mohdm3`. With the final module and 32 bots, generation 14 remained frozen through `restart`. Switching to FFA on `dm/mohdm6` loaded generation 9 for rules `9658152941218621531` with 739 gestures and zero pace sessions in both contexts. Bots acquired targets after restart and `botlearn resume` restored collection.
+- [x] Truncating only the latest TDM snapshot in a disposable copy recovered validated generation 13. While frozen, the server recorded and listed a manual 81-sample bot take, completed playback with mean position error 2.6 units and stopped a live approach on request. Truncating both copies loaded a valid empty model with one reported failure. A temporary map script interrupted the manual approach with hold and look orders. After release the bots issued fallback patrol decisions and accepted another live playback request.
+
+#### 32-bot frame measurements
+
+Linux x86-64 on WSL2, AMD Ryzen 5 5600H, 12 logical CPUs, 3.75 GiB guest RAM, GCC 13.3 Release. Both modules used the same temporary dedicated server with a monotonic timer around `ge->RunFrame`. The timing excludes console output of the samples. Runs are listed in execution order. Each run started in an isolated home with original archives, TDM on `dm/mohdm4`, 20 Hz, four empty human slots, 32 bots, capture off, bot debug off and no custom orders. All bots joined before frame 36. Discard the first 300 frames and take the next 1,000. The load is autonomous and encounters vary. The timer used `CLOCK_MONOTONIC` before and after the game call in `SV_Frame`. Report the arithmetic mean, the 950th sorted sample and the maximum in milliseconds. RSS comes from `/proc/<pid>/smaps_rollup` and fixed sizes from `sizeof(BotController)`.
+
+| Game module | Mean ms | p95 ms | Worst ms | Process RSS KiB | Fixed bytes per controller |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline `764bed55`, first run | 3.209 | 4.258 | 6.718 | 83,676 | 2,832 |
+| Stage 12 before unused settings and overwatch cleanup | 3.116 | 4.101 | 6.893 | 86,000 | 4,640 |
+| Stage 12 final | 4.663 | 6.177 | 9.314 | 85,952 | 4,624 |
+| Baseline `764bed55`, repeat | 3.125 | 4.094 | 5.334 | 83,688 | 2,832 |
+| Stage 12 final, repeat | 2.978 | 4.191 | 7.085 | 85,952 | 4,624 |
+| Stage 12 final, repeat | 2.978 | 4.191 | 7.085 | 85,952 | 4,624 |
+
+The two final runs used identical module binaries. Compared with the repeat baseline between them, mean cost changed by +1.538 ms and −0.147 ms. The first exceeded the 1 ms target. The variation warrants longer controlled runs before declaring the budget met.
+
+Generation 14 under rules `9658078343802316891` validated with 2,547 buckets, 415 places and 1,137 gestures using 491,108 of 491,520 payload bytes. A separate glibc allocator probe measured 1,777,760 additional heap bytes after loading the shared model and copying the learner candidate, rising to 3,699,248 with an encoded buffer and decoded staging model retained. Fixed controller sizes exclude dynamic plans and navigation. RSS is a live process sample.
+
+- [ ] Measure concurrent human capture, query rates, analysis, publication stalls and peak shared and dynamic per-bot memory under sustained play. The bot-only measurements cannot establish the full 64 MiB bound or worst-case frame budget. Earlier controlled human and expansion checks remain open.
+
+### Gesture availability
+
+Rejection counters on `dm/mohdm4` TDM with generation 17 showed that learned gestures rarely started. Sparse weapon data replaced the confidence of its weapon class, examples required the exact weapon variant, and no held lean had ever been stored.
+
+- [x] Confidence never falls below the broader level used as its prior. Movement and view examples carry over within a weapon class when the exact variant has none, with trigger buttons removed. Fire, reload and switch examples stay exact. Probability of an action without a usable example moves to the remaining movement actions, while equipment actions keep their learned rate.
+- [x] A lean that outlasts the window is stored with a closing release. Existing models contain few lean examples and gain them from new play.
+- [x] Three paired runs of eight bots, 245 simulated seconds each at timescale 5 with capture off. Share of bot time with a learned gesture rose from 1.7–2.2% to 7.3–9.9% for travel, from at most 0.1% to 0.8–1.2% for combat motion and from 0.2–0.4% to 1.9–3.5% for aim. Deaths per minute were 7.4–8.1 before and 6.6–7.4 after.
+- [ ] Generation 17 has no machine gun class (BAR, MP44) or heavy class examples. Bots with those weapons still use generic movement. Collect human play with them and judge the result visually.
+
+### Gesture length
+
+Extraction stopped at fixed times (400 ms for most actions, 600 ms for strafes), and routine windows split every two seconds without keeping the preceding play. Stored lengths in generation 17 piled up at those limits.
+
+- [x] A gesture now lasts until the player changes the action, for at most two seconds. Gaps under 100 ms do not end it. Looking around, leaning or firing during a strafe stays part of it. The window that sees the end stores the gesture once per phase. Each window keeps 2.2 seconds of earlier play for this.
+- [x] Poses that interpolation reproduces within one unit and one degree are dropped, with segments of at most 250 ms. All control edges stay. The snapshot format is unchanged.
+- [x] A blocked movement can keep its first part when that lasts at least 300 ms and ends safely. A longer move into cover stops just behind it.
+- [x] The [clips fixture](../tests/bot_recording/clips.cpp) feeds scripted 350–5,000 ms strafes through the recorder at 40 offsets. It kept 185 of 200, each with the exact length. The others ended within about 100 ms of a window boundary.
+- [x] Two 180-second simulated runs per model on `dm/mohdm4`. With a scripted library of 700–1,900 ms moves, median travel playback was 750–800 ms. It stayed at 400 ms with generation 17, whose gestures were already cut.
+- [ ] Check stored lengths after new human play and judge the result visually. Older cut gestures remain until newer ones replace them.
+
+### Running view
+
+- [x] Removed the scripted side glances of moving bots. They swung the view 30–90° about once a second and made spectating unpleasant. The view follows a learned travel gesture or stays along the path. In two paired runs per build on `dm/mohdm4`, running bots looked off their path 15–16% of the time, down from 39–41%. Corners and learned gestures account for part of the rest.
+- [ ] Repeated sightings in `BotBeliefs::MatchMemory` only biased those glances. They are still recorded and no longer change behavior. Use them in another decision or remove them.
+
+### Sustained posture
+
+Spectated BAR bots flicked left and right instead of holding leans. In generation 27, machine gun leans had a median length of 1,850 ms, 45% reached the two-second limit and most went right. Bots leaned for a median of 200–350 ms, evenly on both sides. Learned gestures covered 11–14% of combat time, and about 90% of combat sidesteps came from the older random strafe. Each gesture was also mirrored at random.
+
+- [x] `playerbot_posture.*` alternates leaning, sidestepping and neither, with the shares, lengths and directions of the recorded player. It replaces the random combat strafe and lean, and also leans on ordinary paths. A lean cut by the extraction limit is extended by drawing further examples, up to eight seconds. After a lean the side stays the same for four seconds. With too little evidence the older behavior remains.
+- [x] Gestures keep the recorded direction. Bots skip movements under 400 ms. New gestures wait for the end of a lean.
+- [x] Three runs of eight BAR bots per build on `dm/mohdm4`, about four simulated minutes each, with the same seeds. With an enemy in sight, leaning rose from 27–31% to 51–60% of the time, 64–79% to the right instead of 46–62%. Median lean length rose from 200–350 to 850–1,050 ms, including leans cut by losing sight. Sidestep changes fell from 36–49 to 8–12 per minute. Learned combat gestures now cover 2–3% of that time.
+- [ ] Judge the result visually. The choice of side ignores nearby cover.
+
+### Diagonal movement
+
+Players often hold forward and a strafe key together, to round a corner or look elsewhere. In generation 29, two thirds of the BAR strafing time was 35–60° away from the view. Bots almost never did this. Only 3 of 30 untargeted BAR strafes passed the playback limits, because a diagonal leaves the path by more than 48 units.
+
+- [x] `Posture` can now choose a diagonal run on ordinary paths. The bot keeps its path and turns its view by the recorded angle for the recorded time, so it presses forward and a strafe key. Strafes under 600 ms are not used, since turning the view for them would shake it. Their share of time is left out too.
+- [x] The bot looks to the more open side and stops looking at a nearby wall. `GlideView` turns at most 150° per second. When the path bends towards the view, the view stays still and the body turns under it. `g_bot_run_gaze 0` disables this.
+- [x] Three runs of eight BAR bots on `dm/mohdm4` per build, about 14–16 bot minutes of patrol movement each, with the same seeds. Time spent running at least 35° away from the view rose from 14–17% to 26–29%. Mean view speed was 60–65 degrees per second before and 63–67 after. Sudden turns stayed at 65–71 per minute.
+- [ ] Judge the result visually. Short strafe taps around obstacles are still not reproduced.
 
 ### Local visual playtest
 

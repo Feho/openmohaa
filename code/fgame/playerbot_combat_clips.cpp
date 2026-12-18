@@ -61,25 +61,233 @@ namespace BotLearn
         }
     } // namespace
 
-    std::optional<Gesture> ExtractGesture(const BotCapture::Window& w, const Observation& o)
+    namespace
+    {
+        constexpr int      Flicker = 100, Longest = 2000;
+        constexpr uint32_t Trigger = 3;
+
+        int Sign(int value)
+        {
+            return (value > 0) - (value < 0);
+        }
+
+        // End a lean with its release, so that any gesture leaves a neutral pose.
+        void CloseLean(std::vector<Step>& steps)
+        {
+            if (steps.size() < 2 || (!steps.back().lean && !(steps.back().held & (Left | Right)))) {
+                return;
+            }
+            while (steps.size() > 2 && (steps.size() >= Library::MaxSteps || steps.back().ms > Longest - 50)) {
+                steps.pop_back();
+            }
+            Step end     = steps.back();
+            end.ms       = end.ms + 50;
+            end.pressed  = 0;
+            end.released = end.held & (Left | Right);
+            end.held &= ~(Left | Right);
+            end.lean = 0;
+            steps.push_back(end);
+        }
+
+        // Drop poses that interpolation reproduces. Keep every control edge and short enough segments for route checks.
+        void Compact(std::vector<Step>& steps)
+        {
+            std::vector<Step> kept;
+            for (size_t i = 0; i < steps.size();) {
+                kept.push_back(steps[i]);
+                const Step& a    = steps[i];
+                size_t      best = i + 1;
+                for (size_t j = i + 2; j < steps.size(); ++j) {
+                    const Step& b = steps[j];
+                    const Step& m = steps[j - 1];
+                    if (b.ms - a.ms > 250 || std::abs(b.height - a.height) > 12 || m.pressed || m.released
+                        || m.stance != a.stance || m.grounded != a.grounded || m.jump != a.jump
+                        || m.reloading != a.reloading || m.held != a.held) {
+                        break;
+                    }
+                    bool straight = true;
+                    for (size_t k = i + 1; k < j; ++k) {
+                        const Step& c    = steps[k];
+                        const float t    = float(c.ms - a.ms) / (b.ms - a.ms);
+                        auto        near = [t](float from, float to, float value, float limit)
+                        {
+                            return std::abs(std::lerp(from, to, t) - value) <= limit;
+                        };
+                        const float turn = a.yaw + t * std::remainder(b.yaw - a.yaw, 360.f);
+                        if (!near(a.along, b.along, c.along, 1) || !near(a.lateral, b.lateral, c.lateral, 1)
+                            || !near(a.height, b.height, c.height, 2) || !near(a.pitch, b.pitch, c.pitch, 1)
+                            || !near(a.lean, b.lean, c.lean, .5f)
+                            || std::abs(std::remainder(turn - c.yaw, 360.f)) > 1) {
+                            straight = false;
+                            break;
+                        }
+                    }
+                    if (!straight) {
+                        break;
+                    }
+                    best = j;
+                }
+                i = best;
+            }
+            steps = std::move(kept);
+        }
+    } // namespace
+
+    bool Shorten(Gesture& g, size_t count)
+    {
+        auto& steps = g.steps;
+        if (g.key.action == Action::Jump || g.key.action >= Action::Fire || count < 2 || count > steps.size()
+            || !steps[count - 1].grounded || steps[count - 1].reloading) {
+            return false;
+        }
+        steps.resize(count);
+        CloseLean(steps);
+        return true;
+    }
+
+    std::optional<Gesture> ExtractGesture(const BotCapture::Window& w, const Observation& o, size_t *first)
     {
         using namespace BotCapture;
         if (w.session.source != Source::Human || w.actors.empty() || w.actors.front() != Source::Human || w.incomplete
             || o.record >= w.records.size() || o.focus > o.record || !o.key.family || !o.key.weapon) {
             return {};
         }
-        const auto& anchor = w.records[o.record];
+        const auto& records = w.records;
+        const auto& anchor  = records[o.record];
         if (!anchor.owned || anchor.source != 1) {
             return {};
         }
-        // Include the pose before the action, including edges between that pose and the label.
-        size_t start = o.record;
-        while (start && w.records[--start].kind != Kind::Sample) {}
-        const auto& entry = w.records[start];
-        const auto& a     = entry.state;
-        if (entry.kind != Kind::Sample || entry.source != 1 || entry.time < 0 || !a.grounded || a.up > 0 || a.lean
-            || a.reloading || (uint32_t(a.weapon) != o.key.weapon && o.action != Action::Switch)) {
+        auto sampleBefore = [&](size_t i)
+        {
+            while (i-- && (records[i].kind != Kind::Sample || records[i].source != 1)) {}
+            return i; // SIZE_MAX when there is none
+        };
+        // A shot carries no pose. Judge it by the trigger instead.
+        const State& ref  = anchor.state;
+        auto         same = [&](size_t i)
+        {
+            const State& s     = records[i].state;
+            const bool   plain = s.stance == ref.stance && s.up <= 0;
+            switch (o.action) {
+            case Action::Hold:
+                return plain && !s.forward && !s.right;
+            case Action::Advance:
+            case Action::Retreat:
+                return plain && Sign(s.forward) == Sign(ref.forward) && !s.right;
+            case Action::Strafe:
+                return plain && Sign(s.right) == Sign(ref.right);
+            case Action::Turn:
+                {
+                    const size_t before = sampleBefore(i);
+                    return plain && !s.forward && !s.right && before < i
+                        && std::abs(std::remainder(s.yaw - records[before].state.yaw, 360.f)) > 2;
+                }
+            case Action::Duck:
+                return s.stance != 0;
+            case Action::Lean:
+                return s.lean * ref.lean > 0;
+            case Action::Jump:
+                return s.up > 0 || !s.grounded;
+            case Action::Fire:
+                return (s.buttons & Trigger) != 0;
+            case Action::Reload:
+                return s.reloading;
+            default:
+                return true;
+            }
+        };
+        // Automatic and tapped shots both read as one burst.
+        const int pause = o.action == Action::Fire ? 250 : Flicker;
+
+        // Find the pose before the action began, which can be in the history of this window.
+        size_t start = sampleBefore(o.record);
+        if (o.action != Action::Switch) {
+            int onset = anchor.time, gap = -1;
+            while (start < o.record) {
+                const int time = records[start].time;
+                if (same(start)) {
+                    onset = time;
+                    gap   = -1;
+                } else {
+                    gap = gap < 0 ? time : std::min(gap, time);
+                    if (onset - time >= pause) {
+                        break;
+                    }
+                }
+                const size_t before = sampleBefore(start);
+                if (before > start) {
+                    // Without an earlier pose the beginning of the action is unknown.
+                    if (gap < 0) {
+                        return {};
+                    }
+                    break;
+                }
+                start = before;
+            }
+            // Back to the last pose before the onset.
+            while (start < o.record) {
+                size_t next = start + 1;
+                while (next < o.record && (records[next].kind != Kind::Sample || records[next].source != 1)) {
+                    ++next;
+                }
+                if (next >= o.record || records[next].time >= onset) {
+                    break;
+                }
+                start = next;
+            }
+        }
+        if (start >= o.record) {
             return {};
+        }
+
+        // A targeted gesture cannot begin before its target was in sight.
+        uint16_t focus = 0;
+        size_t   cue   = 0;
+        auto     sees  = [&](size_t i)
+        {
+            const auto& r = records[i];
+            return r.kind == Kind::Contact && r.target == focus && (r.cue.visible & r.cue.checked);
+        };
+        if (o.focus) {
+            cue   = o.focus - 1;
+            focus = records[cue].target;
+            if (!focus || focus > w.actors.size() || !sees(cue)) {
+                return {};
+            }
+            for (size_t i = cue; i-- && records[cue].time - records[i].time <= 200;) {
+                if (records[cue].time <= records[start].time) {
+                    break;
+                }
+                if (records[i].kind == Kind::Contact && records[i].target != focus) {
+                    break;
+                }
+                if (sees(i)) {
+                    cue = i;
+                }
+            }
+            while (records[start].time < records[cue].time) {
+                size_t next = start + 1;
+                while (next < o.record && (records[next].kind != Kind::Sample || records[next].source != 1)) {
+                    ++next;
+                }
+                if (next >= o.record || records[next].time > records[cue].time) {
+                    break;
+                }
+                start = next;
+            }
+            if (std::abs(records[start].time - records[cue].time) > 200) {
+                return {};
+            }
+        }
+
+        const auto& entry = records[start];
+        const auto& a     = entry.state;
+        if (entry.time < 0 || !a.grounded || a.up > 0 || a.lean || a.reloading
+            || (uint32_t(a.weapon) != o.key.weapon && o.action != Action::Switch)) {
+            return {};
+        }
+        if (first) {
+            *first = start;
         }
         Gesture g;
         g.key       = {o.action, o.key.phase, uint32_t(a.weaponClass)};
@@ -94,15 +302,10 @@ namespace BotLearn
             f.known |= Features::Ammo;
             f.ammo = a.clip;
         }
-        float    basis = a.yaw, pitch = a.pitch;
-        uint16_t focus = 0;
-        if (o.focus) {
-            const auto& c = w.records[o.focus - 1];
-            focus         = c.target;
-            if (!focus || focus > w.actors.size() || !(c.cue.visible & c.cue.checked)) {
-                return {};
-            }
-            g.target = true;
+        float basis = a.yaw, pitch = a.pitch;
+        if (focus) {
+            const auto& c = records[cue];
+            g.target      = true;
             f.known |= Features::Range | Features::Bearing;
             f.range   = c.cue.range;
             f.bearing = c.cue.bearing;
@@ -113,41 +316,38 @@ namespace BotLearn
         }
         float  x = std::cos(basis * Rad), y = std::sin(basis * Rad);
         float  aim = basis, viewYaw = a.yaw, viewPitch = a.pitch;
-        int    seen       = o.focus ? w.records[o.focus - 1].time : 0;
-        bool   airborne   = false;
-        size_t lastSample = 0;
-        bool   included   = false;
-        int    duration   = o.action == Action::Turn    ? 250
-                          : o.action == Action::Retreat ? 1000
-                          : o.action == Action::Strafe  ? 600
-                                                        : 400;
-        for (size_t i = start; i < w.records.size() && g.steps.size() < Library::MaxSteps; ++i) {
-            const auto& r = w.records[i];
-            if (r.time < entry.time || r.time - entry.time > 2000 || (i >= o.record && !r.owned)) {
+        int    seen       = focus ? records[cue].time : 0;
+        size_t lastSample = 0, changed = 0;
+        int    changedAt = -1;
+        bool   included = false, ended = false, begun = false;
+        for (size_t i = start; i < records.size() && !ended; ++i) {
+            const auto& r = records[i];
+            if (r.time < entry.time || r.time - entry.time > Longest || g.steps.size() >= 2 * Library::MaxSteps) {
+                ended = true;
                 break;
             }
             if (r.source != 1) {
                 continue;
             }
-            if (g.target && r.kind == Kind::Contact && i >= o.record && (r.cue.visible & r.cue.checked)) {
+            if (focus && r.kind == Kind::Contact && i > cue && (r.cue.visible & r.cue.checked)) {
                 if (r.target != focus) {
-                    break;
+                    ended = i > o.record;
+                    if (ended) {
+                        break;
+                    }
+                    continue;
                 }
                 aim   = viewYaw + r.cue.bearing;
                 pitch = viewPitch + r.cue.elevation;
                 seen  = r.time;
             }
-            if (i == o.record) {
-                included = true;
-            }
+            included |= i == o.record;
             if (r.kind != Kind::Sample && r.kind != Kind::Command) {
                 continue;
             }
-            if (g.target && r.time - seen > 200) {
-                break;
-            }
             const auto& a2 = r.state;
-            if (uint32_t(a2.weapon) != g.weapon && o.action != Action::Switch) {
+            if ((focus && r.time - seen > 200) || (uint32_t(a2.weapon) != g.weapon && o.action != Action::Switch)) {
+                ended = true;
                 break;
             }
             Step s     = g.steps.empty() ? Step {} : g.steps.back();
@@ -176,7 +376,6 @@ namespace BotLearn
                 s.jump      = a2.up > 0;
                 s.grounded  = a2.grounded;
                 s.reloading = a2.reloading;
-                airborne |= !s.grounded;
             }
             // A command may share its tick with the following authoritative pose.
             // Keep each edge, and use that pose for all edges on the tick.
@@ -190,15 +389,47 @@ namespace BotLearn
                 }
             }
             g.steps.push_back(s);
-            if (i >= o.record && r.kind == Kind::Sample && s.ms >= 100 && s.grounded && !s.reloading && !s.lean
-                && !(s.held & (Left | Right))
-                && (airborne || s.ms >= duration || s.stance != a.stance || a2.right * a.right < 0
-                    || a2.forward * a.forward < 0 || o.action == Action::Lean || o.action == Action::Reload)) {
-                break;
+            if (r.kind != Kind::Sample || i == start) {
+                continue;
+            }
+            if (o.action == Action::Switch) {
+                ended =
+                    i >= o.record && s.ms >= 100 && s.grounded && !s.reloading && !s.lean && !(s.held & (Left | Right));
+                continue;
+            }
+            if (same(i)) {
+                begun     = true;
+                changedAt = -1;
+            } else if (begun) {
+                if (changedAt < 0) {
+                    changedAt = r.time;
+                    changed   = g.steps.size();
+                }
+                ended = i >= o.record && r.time - changedAt >= pause;
             }
         }
-        g.steps.resize(lastSample);
-        if (!included || g.steps.empty() || g.steps.back().ms < anchor.time - entry.time || !Valid(g)) {
+        // An action still under way belongs to the window that sees its end. Death is an end.
+        if (!included || (!ended && changedAt < 0 && w.end != End::Death)) {
+            return {};
+        }
+        auto& steps = g.steps;
+        steps.resize(changedAt >= 0 ? changed : lastSample);
+        const bool movement = o.action < Action::Jump;
+        while (steps.size() > 1
+               && ((movement && (steps.back().jump || steps.back().stance != steps[steps.size() - 2].stance))
+                   || (o.action != Action::Reload && (!steps.back().grounded || steps.back().reloading)))) {
+            steps.pop_back();
+        }
+        // Less than the shortest valid gesture. Do not pad it with a release.
+        if (steps.empty() || steps.back().ms < 100) {
+            return {};
+        }
+        Compact(steps);
+        if (steps.size() > Library::MaxSteps) {
+            steps.resize(Library::MaxSteps);
+        }
+        CloseLean(steps);
+        if (!Valid(g)) {
             return {};
         }
         return g;
@@ -261,6 +492,53 @@ namespace BotLearn
         return true;
     }
 
+    namespace
+    {
+        bool Fits(const Gesture& g, const Query& q)
+        {
+            const int known = g.features.known & q.features.known;
+            // Cadence and equipment edges belong to one weapon. Movement and view carry over within its class.
+            return (g.weapon == q.weapon || g.key.action < Action::Fire) && g.target == q.target
+                && g.steps.front().stance == q.stance && g.steps.back().ms * q.scale <= q.availableMs && known
+                && (g.key.action >= Action::Jump || g.steps.back().ms >= q.minimumMs)
+                && (!g.target || (known & Features::Bearing));
+        }
+    } // namespace
+
+    std::vector<Library::Entry> Library::Examples(Action action, uint32_t family, bool untargeted) const
+    {
+        std::vector<Entry> result;
+        for (auto it = groups.lower_bound({action, Phase {}, 0}); it != groups.end() && it->first.action == action;
+             ++it) {
+            if (family && it->first.family != family) {
+                continue;
+            }
+            for (const auto& e : it->second) {
+                if (!untargeted || !e->target) {
+                    result.push_back(e);
+                }
+            }
+        }
+        return result;
+    }
+
+    uint32_t Library::Usable(Query q) const
+    {
+        uint32_t result = 0;
+        if (rules != q.rules) {
+            return result;
+        }
+        for (size_t i = 1; i < Actions; ++i) {
+            q.key.action = Action(i);
+            auto it      = groups.find(q.key);
+            if (it != groups.end()
+                && std::any_of(it->second.begin(), it->second.end(), [&](const Entry& e) { return Fits(*e, q); })) {
+                result |= 1u << i;
+            }
+        }
+        return result;
+    }
+
     std::optional<Plan> Library::Adapt(const Query& q, uint32_t& seed, const Clearance& clear) const
     {
         auto it = groups.find(q.key);
@@ -274,22 +552,22 @@ namespace BotLearn
             const Gesture *g;
         };
 
+        // Borrow from the weapon class only when the exact variant has no example for this pose.
+        const bool exact = std::any_of(
+            it->second.begin(), it->second.end(), [&](const Entry& e) { return e->weapon == q.weapon && Fits(*e, q); }
+        );
         std::vector<Match> pool;
         for (const auto& e : it->second) {
             const auto& g = *e;
-            if (g.weapon != q.weapon || g.target != q.target || g.steps.front().stance != q.stance
-                || g.steps.back().ms * q.scale > q.availableMs) {
+            if (!Fits(g, q) || (exact && g.weapon != q.weapon)) {
                 continue;
             }
             auto& a     = g.features;
             auto& b     = q.features;
             int   known = a.known & b.known;
-            if (!known || (g.target && !(known & Features::Bearing))) {
-                continue;
-            }
-            float sum = 0;
-            int   n   = 0;
-            auto  add = [&](int bit, float diff, float range)
+            float sum   = 0;
+            int   n     = 0;
+            auto  add   = [&](int bit, float diff, float range)
             {
                 if (known & bit) {
                     sum += std::min(1.f, std::abs(diff) / range);
@@ -334,8 +612,14 @@ namespace BotLearn
             pool.erase(chosen);
             auto& steps = plan.gesture.steps;
             bool  safe  = true;
+            // Interruption checks compare against the weapon in hand. Never borrow another trigger rhythm.
+            const uint32_t trigger = plan.gesture.weapon == q.weapon ? 0 : 3;
+            plan.gesture.weapon    = q.weapon;
             for (size_t i = 0; i < steps.size(); ++i) {
                 auto& s = steps[i];
+                s.held &= ~trigger;
+                s.pressed &= ~trigger;
+                s.released &= ~trigger;
                 if (q.mirror) {
                     s.lateral  = -s.lateral;
                     s.yaw      = -s.yaw;
@@ -345,7 +629,9 @@ namespace BotLearn
                     s.released = Flip(s.released);
                 }
                 if (i && !clear(steps[i - 1], s, i + 1 == steps.size())) {
-                    safe = false;
+                    // A player also stops short of an obstacle. Keep a useful beginning if it ends well.
+                    safe = i >= 2 && steps[i - 1].ms >= 300 && Shorten(plan.gesture, i)
+                        && clear(steps[i - 2], steps[i - 1], true);
                     break;
                 }
             }

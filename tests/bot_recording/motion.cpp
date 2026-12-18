@@ -1,4 +1,5 @@
 #include "playerbot_combat_motion.h"
+#include "playerbot_posture.h"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -239,8 +240,166 @@ static void EquipmentObservations()
     }
 }
 
+// A player who holds long right leans must not become a bot that flicks from side to side.
+static void SustainedPosture()
+{
+    Model model;
+    model.rules = 42;
+    Key   key {8, 123, Phase::Engage};
+    auto& b                        = model.buckets[key];
+    b.total[size_t(Action::Lean)]   = 600;
+    b.total[size_t(Action::Hold)]   = 300;
+    b.total[size_t(Action::Strafe)] = 100;
+    b.squares = b.quality = 1000;
+    b.sessions            = 50;
+    auto add = [&](Action action, int ms, int lateral, bool target)
+    {
+        Gesture g;
+        g.target         = target;
+        g.key            = {action, key.phase, key.family};
+        g.weapon         = key.weapon;
+        g.features.known = Features::Health | (target ? Features::Range | Features::Bearing : 0);
+        const uint32_t lean = action == Action::Lean ? target ? 16 : 32 : 0;
+        for (int at = 0; at <= ms; at += 50) {
+            Step s;
+            s.ms       = at;
+            s.lateral  = float(lateral) * at / ms;
+            s.held     = at && at < ms ? lean : 0;
+            s.lean     = s.held & 16 ? -10 : s.held ? 10 : 0;
+            s.pressed  = at == 50 ? lean : 0;
+            s.released = at == ms ? lean : 0;
+            g.steps.push_back(s);
+        }
+        CHECK(model.gestures.Insert(42, g));
+    };
+    uint32_t seed = 1;
+    Posture  thin;
+    CHECK(!thin.Advance(model, key, 0, seed) && !thin.Lean());
+    for (int i = 0; i < 5; ++i) {
+        add(Action::Lean, i < 2 ? 1950 : 1200, 0, false);
+        add(Action::Lean, 150, 0, true); // Cut by the target leaving sight, and on the other side.
+        add(Action::Strafe, 500, 100, true);
+        add(Action::Hold, 600, 0, true);
+    }
+    Posture posture;
+    int     leaned = 0, sideways = 0, frames = 0, run = 0, runs = 0;
+    for (int now = 0; now < 600000; now += 50, ++frames) {
+        CHECK(posture.Advance(model, key, now, seed));
+        CHECK(posture.Lean() >= 0 && posture.Strafe() >= 0 && !(posture.Lean() && posture.Strafe()));
+        CHECK(posture.Leaning(now) == (posture.Lean() != 0));
+        sideways += posture.Strafe() != 0;
+        if (posture.Lean()) {
+            ++leaned;
+            ++run;
+        } else if (run) {
+            CHECK(run * 50 >= 1200);
+            ++runs;
+            run = 0;
+        }
+    }
+    CHECK(leaned > .5f * frames && leaned < .7f * frames && sideways > .05f * frames && sideways < .15f * frames);
+    CHECK(runs > 50);
+    // A lapsed posture is not resumed, and a blocked lean stays upright until the next choice.
+    Posture blocked;
+    int     now = 0;
+    while (blocked.Advance(model, key, now, seed) && !blocked.Lean()) {
+        now += 50;
+    }
+    CHECK(blocked.Leaning(now) && !blocked.Leaning(now + 250));
+    blocked.Straighten();
+    CHECK(blocked.Advance(model, key, now + 50, seed) && !blocked.Lean());
+
+    // Movement waits for the lean, and leaves leaning to the posture.
+    Fixture f(Action::Strafe);
+    f.frame.leaning = true;
+    CHECK(!f.Tick(0).id);
+    f.frame.leaning = false;
+    CHECK(f.Tick(50).id);
+    Fixture brief(Action::Strafe);
+    brief.query.minimumMs = 400;
+    CHECK(!brief.Tick(0).id);
+}
+
+// A player who runs diagonally looks to the side while following the same route.
+static void Diagonals()
+{
+    Model model;
+    model.rules = 42;
+    Key   key {8, 123, Phase::Travel};
+    auto& b                         = model.buckets[key];
+    b.total[size_t(Action::Advance)] = 700;
+    b.total[size_t(Action::Strafe)]  = 300;
+    b.squares = b.quality = 1000;
+    b.sessions            = 50;
+    auto add = [&](Action action, int ms, float along, float lateral, float yaw)
+    {
+        Gesture g;
+        g.key            = {action, key.phase, key.family};
+        g.weapon         = key.weapon;
+        g.features.known = Features::Health;
+        for (int at = 0; at <= ms; at += 50) {
+            Step s;
+            s.ms      = at;
+            s.along   = along * at / ms;
+            s.lateral = lateral * at / ms;
+            s.yaw     = yaw;
+            s.held    = action == Action::Lean && at && at < ms ? 32 : 0;
+            s.lean    = s.held ? 10 : 0;
+            s.pressed = at == 50 ? s.held : 0;
+            s.released = action == Action::Lean && at == ms ? 32 : 0;
+            g.steps.push_back(s);
+        }
+        CHECK(model.gestures.Insert(42, g));
+    };
+    for (int i = 0; i < 5; ++i) {
+        add(Action::Lean, 1000, 0, 0, 0);
+        add(Action::Hold, 1000, 0, 0, 0);
+        add(Action::Strafe, 1000, 200, 0, 45);   // Recorded along the diagonal.
+        add(Action::Strafe, 1000, 140, 140, 0);  // Same thing, recorded along the view.
+    }
+    uint32_t seed = 3;
+    Posture  posture;
+    int      frames = 0, gliding = 0;
+    for (int now = 0; now < 600000; now += 50, ++frames) {
+        CHECK(posture.Advance(model, key, now, seed, true) && !posture.Strafe());
+        CHECK(!posture.Glide() || std::abs(posture.Glide() - 45) < 1);
+        CHECK(posture.Busy(now) == (posture.Glide() != 0));
+        gliding += posture.Glide() != 0;
+    }
+    CHECK(gliding > .25f * frames && gliding < .35f * frames);
+    // An enemy turns the next sidestep into a real one.
+    while (!posture.Glide()) {
+        CHECK(posture.Advance(model, key, frames++ * 50, seed, true));
+    }
+    CHECK(posture.Advance(model, key, frames * 50, seed, false) && !posture.Glide());
+
+    GlideView view;
+    int       now = 0;
+    float     at  = 0;
+    for (; now <= 600; now += 50) {
+        const float next = view.Advance(45, 10, now);
+        CHECK(next >= at && next - at <= 7.6f);
+        at = next;
+    }
+    CHECK(at == 45);
+    // The path turns 60 degrees towards the view. The view does not swing beyond it and back.
+    for (float path : {30.f, 50.f, 70.f, 70.f, 70.f}) {
+        at = view.Advance(45, path, now += 50);
+        CHECK(path + at >= 54 && path + at <= 71);
+    }
+    CHECK(at == 0);
+    // Turning away keeps the diagonal, and a break starts again from the path.
+    GlideView away;
+    for (now = 0; now <= 600; now += 50) {
+        at = away.Advance(-45, 0, now);
+    }
+    CHECK(away.Advance(-45, 10, now) == -45 && away.Advance(-45, 10, now + 1000) == 0);
+}
+
 int main()
 {
+    Diagonals();
+    SustainedPosture();
     EquipmentObservations();
     Interruptions();
     Equipment();

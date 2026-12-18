@@ -10,6 +10,8 @@
 namespace BotCapture
 {
     constexpr int    PreMs = 2000, TailMs = 3000, SplitMs = 10000;
+    // Analyzed play kept ahead of the next window. Covers a two-second action and the pose before it.
+    constexpr int    HistoryMs = PreMs + 200;
     constexpr size_t MaxRecords = 512, MaxWindows = 16, MaxActors = 64;
     enum class Source : uint8_t {
         Unknown,

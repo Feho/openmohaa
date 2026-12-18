@@ -92,7 +92,9 @@ namespace BotLearn
 
     const Model& Active()
     {
-        return active;
+        // Bots read the model only through here. Learning and storage keep working on the real one.
+        static const Model none;
+        return g_bot_use_learning->integer ? active : none;
     }
 
     bool Frozen()
@@ -173,7 +175,7 @@ namespace BotLearn
             gi.Printf(
                 "botlearn: generation %llu rules %llu %s, buckets %u, places %u, gestures %u (%u payload bytes), snapshot %u "
                 "bytes, accepted %llu skipped %llu "
-                "failures %llu\n",
+                "failures %llu, bots %s\n",
                 (unsigned long long)active.generation,
                 (unsigned long long)active.rules,
                 frozen                                                               ? "frozen"
@@ -186,7 +188,8 @@ namespace BotLearn
                 unsigned(Encode(active).size()),
                 (unsigned long long)learner.accepted,
                 (unsigned long long)learner.skipped,
-                (unsigned long long)failures
+                (unsigned long long)failures,
+                g_bot_use_learning->integer ? "using it" : "ignoring it"
             );
         } else if (cmd == "stats") {
             Stats(atoi(gi.Argv(2)));

@@ -41,7 +41,7 @@ static void StationaryDuel()
     CHECK(r.Ready().size() == 2);
     r.Advance(6551);
     const auto& combat = r.Ready().back();
-    CHECK(combat.end == End::Quiet && combat.records.front().time == 500);
+    CHECK(combat.end == End::Quiet && combat.records.front().time == 0);
     CHECK(combat.records.back().attack == shot.id && combat.records.back().state.weapon == 7);
     CHECK(combat.records.back().owned && combat.records.back().source == 1 && combat.records.back().target == 2);
     CHECK(combat.records[combat.records.size() - 2].damage == 90);

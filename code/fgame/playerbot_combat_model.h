@@ -44,8 +44,15 @@ namespace BotLearn
         Count
     };
     constexpr size_t Actions = size_t(Action::Count);
-    using Histogram          = std::array<float, Actions>;
-    using Traits             = std::array<float, 8>;
+
+    template<typename... T>
+    constexpr uint32_t Mask(T... actions)
+    {
+        return ((1u << unsigned(actions)) | ...);
+    }
+
+    using Histogram = std::array<float, Actions>;
+    using Traits    = std::array<float, 8>;
 
     struct Key {
         uint32_t family = 0, weapon = 0;
@@ -98,16 +105,17 @@ namespace BotLearn
     };
 
     struct Model {
-        uint64_t              rules = 0, generation = 0, elapsed = 0;
-        std::map<Key, Bucket> buckets;
-        std::vector<Cluster>  styles;
-        Library               gestures;
-        Places                places;
+        uint64_t                 rules = 0, generation = 0, elapsed = 0;
+        std::map<Key, Bucket>    buckets;
+        std::vector<Cluster>     styles;
+        Library                  gestures;
+        Places                   places;
         std::array<PaceStats, 2> pace {}; // patrol, investigation
 
-        void                  Decay(uint64_t ms);
-        Estimate              Query(Key key) const;
-        Action                SampleTransition(Key key, float gate, float draw) const;
+        void     Decay(uint64_t ms);
+        Estimate Query(Key key) const;
+        // Mass of wanted actions without a usable example moves to the wanted actions that have one.
+        Action SampleTransition(Key key, float gate, float draw, uint32_t wanted = 0, uint32_t usable = 0) const;
         std::optional<Traits> SampleStyle(float draw) const;
     };
 
@@ -121,11 +129,11 @@ namespace BotLearn
         };
 
         struct Session {
-            PlaceSession places;
+            PlaceSession            places;
             std::array<unsigned, 2> paceSamples {};
-            std::map<Key, Pending> pending;
-            Traits                 traits {};
-            float                  weight = 0;
+            std::map<Key, Pending>  pending;
+            Traits                  traits {};
+            float                   weight = 0;
         };
 
         std::map<uint64_t, Session> sessions;

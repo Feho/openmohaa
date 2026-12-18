@@ -6,6 +6,7 @@
 #    include <csignal>
 #    include <sys/resource.h>
 #endif
+#include <fstream>
 #include <iostream>
 #include <limits>
 
@@ -43,6 +44,34 @@ static Window Duel(uint64_t id, Source other = Source::Human)
     shot.attack              = 1;
     w.records                = {contact, sample, shot};
     return w;
+}
+
+static void Backoff()
+{
+    Model m;
+    Key   key {2, 19, Phase::Travel};
+    auto& broad                          = m.buckets[Key {2, 0, Phase::Travel}];
+    broad.total[size_t(Action::Advance)] = 60;
+    broad.total[size_t(Action::Lean)]    = 60;
+    broad.squares = broad.quality = 120;
+    broad.sessions                = 6;
+    const float prior             = m.Query(key).confidence;
+    CHECK(std::abs(prior - .8f) < .001f);
+    // One connection with a new weapon adds detail without discarding the family evidence.
+    auto& fine                       = m.buckets[key];
+    fine.total[size_t(Action::Lean)] = fine.squares = fine.quality = 1;
+    fine.sessions                                                  = 1;
+    CHECK(m.Query(key).confidence == prior);
+    const auto wanted = Mask(Action::Advance, Action::Lean), usable = Mask(Action::Advance);
+    CHECK(m.SampleTransition(key, 0, .99f) == Action::Lean);
+    CHECK(m.SampleTransition(key, 0, .99f, wanted, usable) == Action::Advance);
+    CHECK(m.SampleTransition(key, 0, .99f, wanted, 0) == Action::Lean);
+    CHECK(m.SampleTransition(key, .9f, .1f, wanted, usable) == Action::None);
+    // Actions outside the request keep their learned rate.
+    broad.total[size_t(Action::Switch)] = 120;
+    const float share                   = m.Query(key).probability[size_t(Action::Switch)];
+    CHECK(m.SampleTransition(key, 0, 1 - share + .01f, wanted, usable) == Action::Switch);
+    CHECK(m.SampleTransition(key, 0, 1 - share - .01f, wanted, usable) == Action::Advance);
 }
 
 static Model Training()
@@ -122,8 +151,43 @@ static Model Training()
     return m;
 }
 
+static void Rotation(const fs::path& root, Model model)
+{
+    // Allow two committed slots, one staged generation and a protected manual take.
+    const auto slot = Encode(model).size() + 24;
+    const auto take = root / "dm" / "manual.bhi";
+    CHECK(fs::create_directories(take.parent_path()));
+    std::ofstream(take, std::ios::binary) << "keep";
+    const auto quota = 3 * slot + 4;
+    for (unsigned generation = 1; generation <= 1024; ++generation) {
+        Store store(root, model.rules, quota);
+        Model current;
+        CHECK(store.Load(current) == (generation > 1));
+        CHECK(current.generation == generation - 1);
+        model.Decay(180000);
+        CHECK(store.Publish(model) && model.generation == generation);
+        if (generation < 2) {
+            continue;
+        }
+        CHECK(store.Fits(slot) && !store.Fits(slot + 1));
+        CHECK(store.Previous(current) && current.generation == generation - 1);
+        if (generation % 16 == 0) {
+            // A single extra byte must prevent staging without damaging either slot.
+            CHECK(store.Freeze(true) && !store.Publish(model));
+            CHECK(model.generation == generation);
+            CHECK(store.Load(current) && Encode(current) == Encode(model));
+            CHECK(store.Previous(current) && current.generation == generation - 1);
+            CHECK(store.Freeze(false));
+        }
+    }
+    std::string contents;
+    std::ifstream(take, std::ios::binary) >> contents;
+    CHECK(contents == "keep");
+}
+
 int main()
 {
+    Backoff();
     auto  m = Training();
     Model check;
     auto  bytes = Encode(m);
@@ -179,5 +243,6 @@ int main()
     CHECK(restart.Publish(m) && restart.Previous(check));
     CHECK(restart.Publish(check) && check.generation == 3);
     CHECK(restart.Load(m) && Encode(m) == Encode(check));
+    Rotation(root / "rotation", m);
     fs::remove_all(root);
 }

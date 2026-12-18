@@ -177,7 +177,7 @@ namespace BotCapture
             Close(track, End::Routine, true);
         }
         if (track.until < 0) {
-            while (!track.entries.empty() && time - track.entries.front().record.time > PreMs) {
+            while (!track.entries.empty() && time - track.entries.front().record.time > PreMs + HistoryMs) {
                 track.entries.pop_front();
                 if (track.history) {
                     --track.history;
@@ -247,7 +247,7 @@ namespace BotCapture
             ++stats.windows;
             if (retain) {
                 track.nextRoutine = track.entries.back().record.time + PreMs;
-                const int cutoff  = track.entries.back().record.time - PreMs;
+                const int cutoff  = track.entries.back().record.time - HistoryMs;
                 while (track.entries.front().record.time < cutoff) {
                     track.entries.pop_front();
                 }

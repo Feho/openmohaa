@@ -7,6 +7,7 @@ namespace BotLearn
         int   now, dt;
         Point origin;
         float tangent, speed;
+        bool  posture = false, leaning = false; // A sustained posture decides when to lean.
     };
 
     class Travel

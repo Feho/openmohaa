@@ -59,8 +59,152 @@ static Window Human()
     return w;
 }
 
+// Feed 20 Hz play through the real window splitting and return what one action leaves in the library.
+struct Play {
+    Recorder recorder;
+    Actor    self, enemy;
+    Learner  learner;
+    State    state;
+    int      now     = 0;
+    bool     contact = false;
+
+    Play()
+    {
+        recorder.SetContext({"dm/test", 1, 2, 20, 42});
+        self                    = recorder.Bind(0, Source::Human);
+        enemy                   = recorder.Bind(1, Source::Bot);
+        learner.candidate.rules = 42;
+        state.weapon            = 19;
+        state.weaponClass       = 2;
+        state.health            = 100;
+        state.grounded          = true;
+    }
+
+    void Drain()
+    {
+        while (!recorder.Ready().empty()) {
+            learner.Accumulate(recorder.Ready().front());
+            recorder.Pop();
+        }
+    }
+
+    void Run(int ms, int forward, int right, float turn = 0)
+    {
+        for (int end = now + ms; now < end; now += 50) {
+            recorder.Advance(now);
+            Drain();
+            state.forward = forward;
+            state.right   = right;
+            auto record   = recorder.New(now, Kind::Sample);
+            record.state  = state;
+            recorder.Observe(self, record, self);
+            if (contact) {
+                auto seen        = recorder.New(now, Kind::Contact);
+                seen.relation    = Relation::Enemy;
+                seen.cue.range   = 500;
+                seen.cue.visible = seen.cue.checked = 1;
+                recorder.Observe(self, seen, self, enemy, true);
+            }
+            state.origin.x += forward * .1f;
+            state.origin.y -= right * .1f;
+            state.yaw += turn;
+        }
+    }
+
+    std::vector<int> Lengths(Action action, bool target = false)
+    {
+        std::vector<int> result;
+        auto&            lib  = learner.candidate.gestures;
+        uint32_t         seed = 1;
+        for (int phase = 0; phase < int(Phase::Count); ++phase) {
+            Query q;
+            q.key            = {action, Phase(phase), 2};
+            q.rules          = 42;
+            q.weapon         = 19;
+            q.target         = target;
+            q.features.known = 15;
+            if (auto plan = lib.Adapt(q, seed, [](auto&, auto&, bool) { return true; })) {
+                result.push_back(plan->gesture.steps.back().ms);
+                CHECK(plan->gesture.steps.size() < 16);
+            }
+        }
+        return result;
+    }
+};
+
+static void Lengths()
+{
+    int found = 0, total = 0;
+    for (int offset = 0; offset < 2000; offset += 50) {
+        for (int length : {350, 700, 1300, 1900, 5000}) {
+            Play play;
+            play.Run(1000 + offset, 0, 0);
+            play.Run(length, 0, 127, 1);
+            play.Run(4000, 0, 0);
+            play.Drain();
+            ++total;
+            auto got = play.Lengths(Action::Strafe);
+            CHECK(got.size() <= 1);
+            found += got.size();
+            for (int ms : got) {
+                // The entry pose precedes the action by one sample.
+                CHECK(ms == std::min(length + 50, 2000));
+            }
+        }
+    }
+    CHECK(found >= total * 9 / 10);
+    // A side change splits, a brief gap does not, and a turn or a forward key belongs to the strafe.
+    Play split;
+    split.Run(1000, 0, 0);
+    split.Run(600, 0, 127);
+    split.Run(800, 0, -127);
+    split.Run(3000, 0, 0);
+    split.Drain();
+    for (int ms : split.Lengths(Action::Strafe)) {
+        CHECK(ms == 650 || ms == 850);
+    }
+    Play gap;
+    gap.Run(700, 0, 0);
+    gap.Run(500, 0, 127);
+    gap.Run(50, 0, 0);
+    gap.Run(500, 127, 127);
+    gap.Run(3000, 0, 0);
+    gap.Drain();
+    CHECK(gap.Lengths(Action::Strafe) == std::vector<int> {1100});
+    Play duel;
+    duel.contact = true;
+    duel.Run(1000, 0, 0);
+    duel.Run(1300, 0, -127);
+    duel.Run(1000, 0, 0);
+    duel.contact = false;
+    duel.Run(9000, 0, 0);
+    duel.Drain();
+    auto combat = duel.Lengths(Action::Strafe, true);
+    CHECK(!combat.empty());
+    for (int ms : combat) {
+        CHECK(ms == 1350);
+    }
+    // Stop before an obstacle instead of giving up the whole move.
+    Play     walk;
+    uint32_t seed = 1;
+    walk.Run(1000, 0, 0);
+    walk.Run(1500, 127, 0);
+    walk.Run(3000, 0, 0);
+    walk.Drain();
+    Query q;
+    q.key            = {Action::Advance, Phase::Travel, 2};
+    q.rules          = 42;
+    q.weapon         = 19;
+    q.features.known = 1;
+    auto cut         = walk.learner.candidate.gestures.Adapt(q, seed, [](auto&, auto& b, bool) { return b.along < 150; });
+    CHECK(cut && cut->gesture.steps.back().ms >= 300 && cut->gesture.steps.back().along < 150);
+    CHECK(!walk.learner.candidate.gestures.Adapt(q, seed, [](auto&, auto& b, bool) { return b.along < 20; }));
+    std::cout << found << "/" << total << " scripted moves kept\n";
+}
+
 int main()
 {
+    Lengths();
     auto w    = Human();
     auto obs  = ExtractEpisodes(w).front();
     auto clip = ExtractGesture(w, obs);
@@ -79,6 +223,24 @@ int main()
     bad = w;
     bad.records.pop_back();
     CHECK(!ExtractGesture(bad, obs));
+    // A lean held past the window closes with its own release.
+    auto held = bad;
+    held.records.pop_back();
+    for (int i = 2; i < 60; ++i) {
+        Record more           = held.records.back();
+        more.time             = i * 50;
+        more.state.buttons    = 16;
+        more.state.pressed    = 0;
+        more.state.lean       = -20;
+        auto cue              = held.records[1];
+        cue.time              = more.time;
+        held.records.push_back(cue);
+        held.records.push_back(more);
+    }
+    auto leaning = ExtractGesture(held, obs);
+    CHECK(leaning && leaning->steps.back().ms >= 1000 && leaning->steps.back().ms <= 2000);
+    CHECK(!leaning->steps.back().lean && !leaning->steps.back().held && leaning->steps.back().released == 16);
+    CHECK(leaning->steps[leaning->steps.size() - 2].lean == -20);
     Learner learner;
     learner.candidate.rules = 42;
     for (int i = 0; i < 8; i++) {
@@ -117,6 +279,39 @@ int main()
     CHECK(!lib.Adapt(missing, seed, clear));
     missing.features.known = Features::Bearing;
     CHECK(lib.Adapt(missing, seed, clear));
+    auto borrowed   = q;
+    borrowed.weapon = 20;
+    CHECK(lib.Adapt(borrowed, seed, clear)->gesture.weapon == 20);
+    CHECK(lib.Usable(borrowed) == Mask(clip->key.action));
+    borrowed.key.family++;
+    CHECK(!lib.Adapt(borrowed, seed, clear) && !lib.Usable(borrowed));
+    Library shots;
+    auto    shot            = *clip;
+    shot.steps[1].held      |= 1;
+    shot.steps[1].pressed   |= 1;
+    for (size_t i = 2; i < shot.steps.size(); ++i) {
+        shot.steps[i].held |= 1;
+    }
+    CHECK(shots.Insert(42, shot));
+    borrowed = q;
+    CHECK(shots.Adapt(borrowed, seed, clear)->gesture.steps[1].pressed & 1);
+    borrowed.weapon = 20;
+    for (auto& s : shots.Adapt(borrowed, seed, clear)->gesture.steps) {
+        CHECK(!((s.held | s.pressed | s.released) & 3));
+    }
+    // An exact example always wins over a borrowed one.
+    shot.weapon = 20;
+    CHECK(shots.Insert(42, shot));
+    for (int i = 0; i < 20; ++i) {
+        CHECK(shots.Adapt(borrowed, seed, clear)->gesture.id == 2);
+    }
+    shot.key.action = Action::Fire;
+    CHECK(shots.Insert(42, shot));
+    borrowed.key.action = Action::Fire;
+    CHECK(shots.Adapt(borrowed, seed, clear));
+    borrowed.weapon = 19;
+    CHECK(!shots.Adapt(borrowed, seed, clear));
+    CHECK(shots.Usable(borrowed) == Mask(clip->key.action));
     for (auto invalid : {0, 1, 2, 3, 4, 5}) {
         auto x = q;
         switch (invalid) {
@@ -124,7 +319,7 @@ int main()
             x.rules++;
             break;
         case 1:
-            x.weapon++;
+            x.target = false;
             break;
         case 2:
             x.stance++;

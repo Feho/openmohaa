@@ -13,6 +13,7 @@ namespace BotLearn
         int   now = 0, dt = 0;
         float x = 0, y = 0, bearing = 0, view = 0, speed = 0;
         bool  visible = false, hit = false;
+        bool  posture = false, leaning = false; // A sustained posture decides when to lean.
     };
 
     struct MotionRequest {

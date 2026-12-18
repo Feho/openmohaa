@@ -25,7 +25,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "playerbot_combat_aim.h"
 #include "playerbot_combat_motion.h"
+#include "playerbot_posture.h"
 #include "playerbot_travel.h"
+#include "playerbot_view.h"
 #include "playerbot_attention.h"
 #include "playerbot_pace.h"
 #include "playerbot_tactics.h"
@@ -260,7 +262,6 @@ public:
 
     void          TrackAngles(usercmd_t& botcmd, usereyes_t& eyes, const Vector& target);
     void          TurnThink(usercmd_t& botcmd, usereyes_t& eyeinfo);
-    const Vector& GetTargetAngles() const;
     void          SetTargetAngles(Vector vAngles);
     void          AimAt(Vector vPos);
 
@@ -479,14 +480,6 @@ struct BotIdleBehavior {
     int  leanDir   = 0;    // Current lean direction: -1 left, 0 none, 1 right
     bool pausing   = false; // Currently in idle pause
     bool atCorner  = false; // The pause is a short stop at a corner, not a look-around on arrival
-    bool walking   = false; // Currently walking instead of running
-    // Added in OPM
-    //  Patrol look-around: occasionally glance at a point of interest while moving
-    Vector scanTarget   = vec_zero; // World-space point the bot is currently staring at (vec_zero = not staring)
-    int    scanUntil    = 0;        // Timestamp when the current stare ends
-    int    scanNextTime = 0;        // Timestamp when the bot may pick the next point of interest
-    // Added in OPM
-    //  Pauses where a player would make one: on arrival and at sharp corners
     Vector lastPathDir   = vec_zero; // Flat direction of the path in the previous frame
     Vector pauseLookDir  = vec_zero; // First direction to look at during the pause, if any
     int    nextPauseTime = 0;        // No pause before then
@@ -498,19 +491,6 @@ struct BotIdleBehavior {
     {
         *this = BotIdleBehavior();
     }
-};
-
-// Added in OPM
-//  The view of a bot during a look-around, measured once it ends to compare it with humans
-// Added in OPM
-//  Where the view goes while running: along the path, or for a moment at something to the side
-struct BotRunGazeState {
-    bool   away     = false;    // Looking at target, not along the path
-    int    until    = 0;        // End of the current look away, or of the current stretch along the path
-    int    lastTime = 0;        // Last frame the gaze was used, an older state is started over
-    Vector target   = vec_zero; // Point looked at while away
-
-    void reset() { *this = BotRunGazeState(); }
 };
 
 struct BotLookTrace {
@@ -561,15 +541,6 @@ enum class BotMoveClearReason {
     ScriptHold,
     ScriptMoveComplete,
     Sequence
-};
-
-enum class BotAimDirective {
-    None,
-    AimAtPoint,
-    AimAlongPath,
-    SetAngles,
-    TrackAngles,
-    PlayAngles // The exact view, from a recorded clip
 };
 
 enum class BotButtonAction {
@@ -666,18 +637,6 @@ struct BotReactionState {
     }
 };
 
-/**
- * @brief What is left to undo after a sequence, whichever way it ended.
- */
-struct BotSequenceRecovery {
-    bool clearMove = false; // Drop the path to the start point
-
-    void reset()
-    {
-        *this = BotSequenceRecovery();
-    }
-};
-
 // Added in OPM
 //  Standing up again once nothing holds the crouch key
 struct BotStanceState {
@@ -698,7 +657,6 @@ struct BotPerceptionSnapshot {
     bool  idleActive;
     bool  objectiveActive;
     bool  moving;
-    bool  anchorActive;
     float anchorDistSq;
     float enemyAnchorDistSq;
 };
@@ -787,8 +745,6 @@ struct BotTacticalIntent {
     BotMoveClearReason moveClearReason;
     bool               run;
     bool               useObjective = false;
-    bool               anchorActive;
-    bool               anchorReturning;
     bool               lockPosition; // Prevent engagement movement from overwriting anchor travel or hold
     bool               updatedLastFireTime;
     BotSequenceFrame   sequence;
@@ -810,8 +766,6 @@ struct BotTacticalIntent {
         moveClearReason     = BotMoveClearReason::None;
         run                 = true;
         useObjective        = false;
-        anchorActive        = false;
-        anchorReturning     = false;
         lockPosition        = false;
         updatedLastFireTime = false;
         sequence.reset();
@@ -823,6 +777,7 @@ struct BotResolvedCommand {
     BotLearn::MotionRequest travel;
     BotLearn::MotionRequest motion;
     bool switchEmpty = false;
+    float glide = 0; // View angle away from the path
     BotEngagementMode  engagementMode;
     BotTacticalMode    tacticalMode;
     BotHazardMode      hazardMode;
@@ -851,6 +806,7 @@ struct BotResolvedCommand {
     {
         motion = {};
         switchEmpty = false;
+        glide = 0;
         engagementMode      = BotEngagementMode::None;
         tacticalMode        = BotTacticalMode::None;
         hazardMode          = BotHazardMode::None;
@@ -927,16 +883,19 @@ private:
     BotOverwatchState m_overwatch;
     BotIdleBehavior   m_idle;
     BotLookTrace      m_lookTrace;
-    BotRunGazeState   m_runGaze;
     BotReactionState  m_reaction;
 
     BotSequencePlayback m_sequence;
-    BotSequenceRecovery m_sequenceRecovery;
+    bool m_clearSequencePath = false; // Pending cleanup after stopping manual playback
     BotLearn::Patrol m_patrol;
     BotLearn::Travel m_travel;
+    BotLearn::Posture m_posture;
+    BotLearn::GlideView m_glide;
     std::optional<Vector> m_debugWaypoint;
     int m_debugTravelTime = 0;
     BotLearn::MotionRequest AdvanceTravel(bool investigate);
+    bool                    AdvancePosture(BotLearn::Phase phase, bool travelling = false);
+    BotLearn::Phase         TravelPhase(bool investigate) const;
     std::optional<Vector> PatrolWaypoint(const Vector& belief);
     BotStanceState      m_stance;
 
@@ -1013,7 +972,7 @@ private:
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
     int         CombatReactionDelay(bool surprise, bool competing);
     bool        FriendlyInLineOfFire() const;
-    bool        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
+    void        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(BotTactics::Action action, int side);
     void        AdvanceSearch(BotCombatIntent& intent);
     bool        IsMovementScripted(void) const;
@@ -1032,7 +991,6 @@ private:
     bool                          StartIdleLookClip(int maxMs);
     void                          TraceLookAround();
     void                          TraceRun();
-    std::optional<Vector>         RunGazeTarget();
     void        GlanceToward(const Vector& lookPos);
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);
@@ -1064,7 +1022,7 @@ public:
     void UpdateBotStates(void);
     void CheckReload(void);
 
-    void AimAtAimNode(void);
+    void AimAtAimNode(float offset = 0);
 
     /**
      * @brief Warn the bot of a sound.

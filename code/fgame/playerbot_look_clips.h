@@ -118,7 +118,6 @@ private:
     std::vector<float>        m_heldYaws; // Where the view held so far, to look elsewhere next
     float                     m_startPitch = 0.0f;
     int                       m_startTime  = 0;
-    int                       m_lastTime    = 0;    // Last sampled
     float                     m_maxClipTime = 0.0f; // Milliseconds of the clip that may be played
     float                     m_speed      = 1.0f;
     size_t                    m_index      = 0; // Point at or before the last sampled time

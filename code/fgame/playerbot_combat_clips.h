@@ -69,6 +69,7 @@ namespace BotLearn
         bool     target = false, mirror = false;
         float    scale = 1, temperature = .5f;
         uint16_t availableMs = 2000;
+        uint16_t minimumMs   = 0; // Skip shorter movements. Played in a row they look like twitching.
     };
 
     // Steps are in the requested basis. The last segment also requires a navigation check.
@@ -101,11 +102,21 @@ namespace BotLearn
 
         size_t Bytes() const { return bytes; }
 
-        bool                Insert(uint64_t key, Gesture g);
+        bool Insert(uint64_t key, Gesture g);
+        // Examples of an action in every phase. Family 0 covers all weapons.
+        std::vector<Entry> Examples(Action action, uint32_t family, bool untargeted) const;
+        // Bit per action with an example that fits the query pose, ignoring the query action and route.
+        uint32_t            Usable(Query query) const;
         std::optional<Plan> Adapt(const Query& query, uint32_t& seed, const Clearance& clear) const;
         std::string         Encode(uint64_t key) const;
         bool                Decode(std::string_view data, uint64_t key);
     };
 
-    std::optional<Gesture> ExtractGesture(const BotCapture::Window& window, const Observation& obs);
+    // Covers the whole action, from the pose before it to its end or two seconds. Returns nothing while the action
+    // continues past the window. The entry record identifies the action when several observations share it.
+    std::optional<Gesture>
+    ExtractGesture(const BotCapture::Window& window, const Observation& obs, size_t *entry = nullptr);
+
+    // Keep the first steps of a movement and release any lean. False when the remainder would not end safely.
+    bool Shorten(Gesture& gesture, size_t count);
 } // namespace BotLearn

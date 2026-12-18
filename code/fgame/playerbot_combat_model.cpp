@@ -66,6 +66,7 @@ namespace BotLearn
         if (session.weight < 4096 && session.places.Observe(window, candidate.places)) {
             ++accepted;
         }
+        std::set<std::tuple<Phase, Action, size_t, bool>> extracted;
         for (auto obs : ExtractEpisodes(window)) {
             const float weight = obs.quality * (obs.versusBot ? .5f : 1.f);
             if (session.weight + weight > 4096 || weight <= 0) {
@@ -113,8 +114,10 @@ namespace BotLearn
                     continue;
                 }
                 if (key == obs.key && p.gestures < 4) {
-                    auto gesture = ExtractGesture(window, obs);
-                    if (gesture && candidate.gestures.Insert(candidate.rules, std::move(*gesture))) {
+                    size_t entry   = 0;
+                    auto   gesture = ExtractGesture(window, obs, &entry);
+                    if (gesture && extracted.emplace(obs.key.phase, obs.action, entry, gesture->target).second
+                        && candidate.gestures.Insert(candidate.rules, std::move(*gesture))) {
                         ++p.gestures;
                     }
                 }
@@ -245,18 +248,35 @@ namespace BotLearn
                 }
                 result.probability[i] = (count + prior * result.probability[i]) / (total + prior);
             }
-            result.support    = total * total / b.squares;
-            result.confidence = result.support / (result.support + 30) * std::min(1.f, b.quality / total)
-                              * std::min(1.f, b.sessions / 3.f);
+            result.support = total * total / b.squares;
+            // The broader level is this estimate's prior. Sparse detail must not discard its confidence.
+            result.confidence = std::max(
+                result.confidence,
+                result.support / (result.support + 30) * std::min(1.f, b.quality / total)
+                    * std::min(1.f, b.sessions / 3.f)
+            );
         }
         return result;
     }
 
-    Action Model::SampleTransition(Key key, float gate, float draw) const
+    Action Model::SampleTransition(Key key, float gate, float draw, uint32_t wanted, uint32_t usable) const
     {
         auto estimate = Query(key);
         if (!(gate >= 0 && gate < estimate.confidence && draw >= 0 && draw < 1)) {
             return Action::None;
+        }
+        usable &= wanted;
+        float lost = 0, kept = 0;
+        for (size_t i = 1; i < Actions; ++i) {
+            lost += wanted & ~usable & (1u << i) ? estimate.probability[i] : 0;
+            kept += usable & (1u << i) ? estimate.probability[i] : 0;
+        }
+        if (kept > 0) {
+            for (size_t i = 1; i < Actions; ++i) {
+                if (wanted & (1u << i)) {
+                    estimate.probability[i] *= usable & (1u << i) ? 1 + lost / kept : 0;
+                }
+            }
         }
         for (size_t i = 1; i < Actions; ++i) {
             if ((draw -= estimate.probability[i]) < 0) {

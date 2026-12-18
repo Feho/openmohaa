@@ -33,7 +33,7 @@ namespace BotLearn
             return {};
         }
         if (!plan) {
-            if (!f.visible || f.now < nextSearch || model.buckets.empty()) {
+            if (!f.visible || f.leaning || f.now < nextSearch || model.buckets.empty()) {
                 return {};
             }
             auto draw = [&]()
@@ -51,13 +51,17 @@ namespace BotLearn
             key.range    = q.features.range < 256 ? 1 : q.features.range < 1024 ? 2 : 3;
             key.pressure = f.hit ? 2 : 1;
             float gate   = draw();
-            q.key.action = model.SampleTransition(key, gate, draw());
-            if (q.key.action == Action::None || q.key.action == Action::Jump || q.key.action == Action::Turn) {
+            // Reloads and switches keep their learned rate. They can run without an example.
+            constexpr uint32_t wanted = Mask(
+                Action::Hold, Action::Advance, Action::Retreat, Action::Strafe, Action::Duck, Action::Lean, Action::Fire
+            );
+            q.key.action = model.SampleTransition(key, gate, draw(), wanted, model.gestures.Usable(q));
+            if (q.key.action == Action::None || q.key.action == Action::Jump || q.key.action == Action::Turn
+                || (f.posture && q.key.action == Action::Lean)) {
                 return {};
             }
             q.features.previous = last;
             q.lastId            = previous;
-            q.mirror            = draw() < .5f;
             bool triedRoute     = false;
             plan                = model.gestures.Adapt(
                 q,
@@ -95,12 +99,27 @@ namespace BotLearn
             previous    = plan->gesture.id;
             last        = q.key.action;
             auto& steps = plan->gesture.steps;
-            auto& end   = steps.back();
             burst       = std::any_of(steps.begin(), steps.end(), [](auto& s) { return s.held & 1u; });
-            cover       = !ExhaustedPeeks() && sight
-                 && (last == Action::Strafe || last == Action::Retreat || last == Action::Duck)
-                 && std::hypot(end.along, end.lateral) >= 24 && std::hypot(end.along, end.lateral) <= 144
-                 && sight(steps.front()) && !sight(end);
+            cover       = false;
+            if (!ExhaustedPeeks() && sight
+                && (last == Action::Strafe || last == Action::Retreat || last == Action::Duck)
+                && sight(steps.front())) {
+                // Stop a longer move just behind cover, one pose past the first hidden one.
+                for (size_t i = 1; i < steps.size(); ++i) {
+                    const float away = std::hypot(steps[i].along, steps[i].lateral);
+                    if (away > 144) {
+                        break;
+                    }
+                    if (away >= 24 && !sight(steps[i])) {
+                        if (i + 1 < steps.size() && !sight(steps[i + 1])
+                            && std::hypot(steps[i + 1].along, steps[i + 1].lateral) <= 144) {
+                            ++i;
+                        }
+                        cover = i + 1 == steps.size() || Shorten(plan->gesture, i + 1);
+                        break;
+                    }
+                }
+            }
         }
 
         lastFrame             = f.now;

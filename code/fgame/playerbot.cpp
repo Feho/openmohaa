@@ -480,11 +480,10 @@ BotPerceptionSnapshot BotController::BuildPerceptionSnapshot(void) const
         !snapshot.curiousActive && !snapshot.attackActive && !snapshot.overwatchActive && !snapshot.sequenceActive
         && !snapshot.objectiveActive;
     snapshot.moving            = movement.IsMoving();
-    snapshot.anchorActive      = snapshot.overwatchActive;
     snapshot.anchorDistSq      = FLT_MAX;
     snapshot.enemyAnchorDistSq = FLT_MAX;
 
-    if (snapshot.anchorActive) {
+    if (snapshot.overwatchActive) {
         Vector flatOffset     = controlledEnt->origin - m_overwatch.standPos;
         flatOffset.z          = 0;
         snapshot.anchorDistSq = flatOffset.lengthSquared();
@@ -1354,14 +1353,14 @@ bool BotController::CheckWindows(Vector *outWindowPos, Vector *outLookDir)
     return false;
 }
 
-bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion)
+void BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion)
 {
     const int now = level.inttime;
     if (m_scriptControl.hasLookTarget || now < m_combat.reaction.turnAt) {
         m_combat.aim.Interrupt();
         intent.aimType   = BotAimDirective::PlayAngles;
         intent.aimAngles = controlledEnt->GetViewAngles();
-        return true;
+        return;
     }
 
     const int         lag = Q_clamp_int(int(m_profile.reactionMinDelay * 400), 50, 150) + m_attention.TrackingLag(now);
@@ -1373,7 +1372,7 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
     intent.aimTarget  = Vector(point.x, point.y, point.z);
     const auto& model = BotLearn::Active();
     if (!model.gestures.Count() && model.buckets.empty()) {
-        return false;
+        return;
     }
     Vector          delta  = intent.aimTarget - controlledEnt->EyePosition();
     Vector          angles = delta.toAngles();
@@ -1383,6 +1382,7 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
     query.key.family = weapon->GetWeaponClass();
 
     query.weapon    = BotCapture::WeaponVariant(weapon);
+    query.minimumMs = 400;
     query.stance    = controlledEnt->maxs.z <= PRONE_MAXS_Z ? 2 : controlledEnt->maxs.z <= CROUCH_RUN_MAXS_Z ? 1 : 0;
     auto& f         = query.features;
     f.known         = BotLearn::Features::Health | BotLearn::Features::Range | BotLearn::Features::Bearing;
@@ -1410,7 +1410,9 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
             controlledEnt->GetViewAngles()[YAW],
             sv_runspeed->value,
             m_enemy.visible,
-            m_reaction.damageTime >= 0 && m_reaction.damageAt < 0 && now - m_reaction.damageTime < 650
+            m_reaction.damageTime >= 0 && m_reaction.damageAt < 0 && now - m_reaction.damageTime < 650,
+            m_posture.Current(now),
+            m_posture.Leaning(now)
         };
         auto sight = [&](const BotLearn::Step& offset)
         {
@@ -1440,15 +1442,15 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
                     int(intent.motion.equipment)
                 );
             }
-            return true;
+            return;
         }
     }
     if (!m_enemy.visible) {
-        return false;
+        return;
     }
     auto correction = m_combat.aim.Advance(model, query, now, m_combat.aimSeed, m_combat.reaction);
     if (!correction) {
-        return false;
+        return;
     }
     intent.aimType   = BotAimDirective::TrackAngles;
     intent.aimAngles = angles + Vector(correction->pitch, correction->yaw, 0);
@@ -1462,7 +1464,6 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
             correction->pitch
         );
     }
-    return true;
 }
 
 BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPerceptionSnapshot& snapshot)
@@ -1495,6 +1496,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         Weapon *pWeap            = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
         bool    bNoMove          = false;
         bool    bFiring          = false;
+        bool    posture          = false;
 
         intent.attackLeft = intent.attackRight = BotButtonAction::Clear;
         intent.mode        = BotEngagementMode::Attack;
@@ -1517,7 +1519,6 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
 
         fDistanceSquared = (m_enemy.lastPos - controlledEnt->origin).lengthSquared();
         bCanSee          = m_enemy.visible;
-        bool motorAim    = false;
         const bool allowMotion = permit && pWeap && !controlledEnt->GetNewActiveWeapon()
                               && (pWeap->GetState() == WEAPON_READY || pWeap->GetState() == WEAPON_FIRING)
                               && (pWeap->GetWeaponClass()
@@ -1531,6 +1532,13 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         }
         if (bCanSee) {
             intent.visibleEnemy = true;
+            // Reloads and weapon changes do not end a lean.
+            posture = !m_scriptControl.reloadRequested && !m_combat.motion.Active()
+                   && AdvancePosture(
+                          m_iLastFireTime && level.inttime - m_iLastFireTime <= 600 ? BotLearn::Phase::Engage
+                                                                                    : BotLearn::Phase::Exposure
+                   );
+            intent.leanDir = posture ? m_posture.Lean() : 0;
             if (!pWeap || (pWeap->GetState() != WEAPON_READY && pWeap->GetState() != WEAPON_FIRING)
                 || controlledEnt->GetNewActiveWeapon() || m_scriptControl.reloadRequested) {
                 m_combat.aim.Interrupt();
@@ -1540,7 +1548,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 }
                 return intent;
             }
-            motorAim   = AdvanceCombatAim(intent, pWeap, m_enemy.lastAim, allowMotion);
+            AdvanceCombatAim(intent, pWeap, m_enemy.lastAim, allowMotion);
             bCanAttack = m_combat.reaction.Ready(level.inttime) && !m_scriptControl.hasLookTarget
                       && GetHorizontalViewOffset(m_enemy.lastAim) < 30;
 
@@ -1647,7 +1655,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             }
         }
 
-        if (bCanSee && !motorAim) {
+        if (BotProfileScatter(bCanSee, intent.aimType)) {
             Vector      vTarget   = intent.aimTarget;
             const float eyeHeight = Q_max(m_enemy.enemy->viewheight, 16.f);
             if (level.inttime >= m_combat.lastAimTime + 300 + (int)BotRandom(300.0f)) {
@@ -1714,6 +1722,9 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         if (!bCanSee) {
             m_combat.standingStill = m_combat.crouching = m_combat.crouchDecided = false;
             m_idle.leanDir = 0;
+            if (AdvancePosture(BotLearn::Phase::Lost)) {
+                intent.leanDir = m_posture.Lean();
+            }
             if (permit) {
                 AdvanceSearch(intent);
             }
@@ -1737,7 +1748,10 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             m_combat.standingStill = false;
         }
 
-        if (m_combat.standingStill) {
+        posture = posture && !bMelee;
+        if (posture) {
+            m_idle.leanDir = 0;
+        } else if (m_combat.standingStill) {
             if (level.inttime >= m_idle.leanTime) {
                 m_idle.leanTime = level.inttime + 1500 + (int)BotRandom(2000.0f);
                 int roll        = BotRandomInt(5);
@@ -1766,10 +1780,12 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         }
 
         intent.upmove  = m_combat.crouching ? -127 : 0;
-        intent.leanDir = m_idle.leanDir;
+        intent.leanDir = posture ? m_posture.Lean() : m_idle.leanDir;
         intent.run     = !m_combat.standingStill;
 
-        if (!bMelee) {
+        if (posture) {
+            intent.rightmove = m_posture.Strafe() * 127;
+        } else if (!bMelee) {
             if (m_combat.standingStill && m_profile.longRangeStrafeChance <= 0.0f) {
                 m_combat.strafeDir  = 0;
                 m_combat.strafeTime = level.inttime + 250;
@@ -2026,13 +2042,6 @@ void BotController::SetInvestigationAim(BotCombatIntent& intent, bool lookAtSoun
         if (delta.lengthXYSquared() < Square(BOT_INVESTIGATE_MIN_AIM_DIST)
             || !controlledEnt->CanSee(lookPos, m_profile.spotPeripheralFov, 2048, false)) {
             intent.aimType = BotAimDirective::AimAlongPath;
-
-            if (g_bot_run_gaze->integer && !controlledEnt->GetLadder()) {
-                if (const std::optional<Vector> target = RunGazeTarget()) {
-                    intent.aimType   = BotAimDirective::AimAtPoint;
-                    intent.aimTarget = *target;
-                }
-            }
             return;
         }
     }
@@ -2278,8 +2287,6 @@ bool BotController::StartIdleLookClip(int maxMs)
     static constexpr int kLeadMinMs    = 300;
     static constexpr int kLeadRandomMs = 700;
 
-    m_idle.lookClip.Stop();
-
     if (!g_bot_look_clips->integer) {
         return false;
     }
@@ -2363,115 +2370,6 @@ void BotController::TraceLookAround()
 
     m_lookTrace.kind = kind;
     m_lookTrace.points.push_back(point);
-}
-
-// A duration drawn so that its quartiles are those given, as measured on players
-static int DrawMeasuredDuration(float random01, const std::array<float, 5>& quantiles)
-{
-    // quantiles: shortest, 25th, median, 75th, longest
-    const float pos   = Q_clamp_float(random01, 0.0f, 1.0f) * 4.0f;
-    const int   index = Q_min((int)pos, 3);
-    return (int)(quantiles[index] + (quantiles[index + 1] - quantiles[index]) * (pos - index));
-}
-
-// Added in OPM
-//  While running, players look along their path, then for a moment at something to the side: an open
-//  direction or where an enemy may be, mostly 30 to 50 degrees off, at most 90. Returns the point to look
-//  at, or nothing to look along the path.
-std::optional<Vector> BotController::RunGazeTarget()
-{
-    // Measured on players running in recorded takes, in milliseconds
-    static constexpr std::array<float, 5> kAwayMs      = {100, 198, 350, 754, 1500};
-    static constexpr std::array<float, 5> kAlongMs     = {100, 201, 306, 552, 1200};
-    static constexpr float                kStepYaw     = 15.0f;
-    static constexpr float                kMinOffset   = 30.0f;
-    static constexpr float                kMaxOffset   = 90.0f;
-    static constexpr float                kMinOpen     = 192.0f;
-    static constexpr float                kFarOpen     = 1024.0f;
-    static constexpr float                kCornerDist  = 96.0f;
-    static constexpr float                kBeliefAngle = 20.0f;
-    static constexpr int                  kStaleMs     = 300;
-    // The measured durations start once the view is there, and the view takes this long per degree to turn
-    static constexpr float kTurnMsPerDegree = 1000.0f / 300.0f;
-
-    if (level.inttime - m_runGaze.lastTime > kStaleMs) {
-        m_runGaze.reset();
-        m_runGaze.until = level.inttime + DrawMeasuredDuration(BotRandom(), kAlongMs);
-    }
-    m_runGaze.lastTime = level.inttime;
-
-    const std::optional<float> cornerDist = movement.GetDistanceToNextCorner();
-    const bool                 nearCorner = cornerDist && *cornerDist < kCornerDist;
-
-    if (m_runGaze.away) {
-        if (level.inttime < m_runGaze.until && !nearCorner) {
-            return m_runGaze.target;
-        }
-        m_runGaze.away  = false;
-        m_runGaze.until = level.inttime + DrawMeasuredDuration(BotRandom(), kAlongMs);
-        return std::nullopt;
-    }
-
-    if (level.inttime < m_runGaze.until || nearCorner) {
-        return std::nullopt;
-    }
-
-    Vector pathDir = movement.GetCurrentPathDirection();
-    pathDir.z      = 0;
-    if (pathDir.normalize() <= 0) {
-        return std::nullopt;
-    }
-
-    const Vector eyes      = controlledEnt->EyePosition();
-    const float  pathYaw   = pathDir.toYaw();
-    const Vector beliefPos = beliefMap.GetHighestBeliefPos(controlledEnt->origin);
-    const float  beliefYaw = beliefPos != vec_zero ? (beliefPos - controlledEnt->origin).toYaw() : 0.0f;
-
-    std::optional<Vector> best;
-    float                 bestScore = 0.0f;
-
-    for (float offset = kMinOffset; offset <= kMaxOffset; offset += kStepYaw) {
-        for (float side : {-1.0f, 1.0f}) {
-            const float yaw = pathYaw + offset * side;
-            Vector      forward;
-            AngleVectors(Vector(0, yaw, 0), forward, NULL, NULL);
-
-            const trace_t trace = G_Trace(
-                eyes, vec_zero, vec_zero, eyes + forward * kFarOpen, controlledEnt, MASK_SOLID, false, "BotRunGaze"
-            );
-            const float open = trace.startsolid ? 0.0f : trace.fraction * kFarOpen;
-            if (open < kMinOpen) {
-                continue;
-            }
-
-            // Players look 30 to 50 degrees off the most, as forward and strafe keys together give
-            const float weight = offset <= 50.0f ? 1.0f : offset <= 70.0f ? 0.6f : 0.35f;
-            float       score  = weight * (0.5f + open / kFarOpen) + BotRandom(0.3f);
-            if (beliefPos != vec_zero && fabsf(AngleSubtract(yaw, beliefYaw)) < kBeliefAngle) {
-                score += 1.0f;
-            }
-
-            score += beliefMap.match.Glance(
-                {eyes.x, eyes.y, eyes.z}, {forward.x, forward.y, forward.z}, open, level.inttime
-            );
-            if (!best || score > bestScore) {
-                best      = eyes + forward * open;
-                bestScore = score;
-            }
-        }
-    }
-
-    if (!best) {
-        m_runGaze.until = level.inttime + DrawMeasuredDuration(BotRandom(), kAlongMs);
-        return std::nullopt;
-    }
-
-    const float offset = fabsf(AngleSubtract((*best - controlledEnt->origin).toYaw(), pathYaw));
-
-    m_runGaze.away   = true;
-    m_runGaze.target = *best;
-    m_runGaze.until  = level.inttime + (int)(offset * kTurnMsPerDegree) + DrawMeasuredDuration(BotRandom(), kAwayMs);
-    return m_runGaze.target;
 }
 
 // Added in OPM
@@ -2576,7 +2474,7 @@ bool BotController::PlaySequence(
     m_grenade.reset();
     m_idle.reset();
     m_reaction.clearLook();
-    m_sequenceRecovery.reset();
+    m_clearSequencePath = false;
 
     m_travel.Interrupt();
     m_sequence.Start(std::move(sequence), live, caller, controlledEnt);
@@ -2649,8 +2547,7 @@ void BotController::EndSequence(BotSequenceResult result, const char *reason)
     m_botCmd.buttons &= ~(BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT | BUTTON_USE);
     m_botCmd.buttons |= BUTTON_RUN;
 
-    m_sequenceRecovery.reset();
-    m_sequenceRecovery.clearMove = true;
+    m_clearSequencePath = true;
 }
 
 // Fixed in OPM
@@ -2679,7 +2576,7 @@ BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
 
     if (result != BotSequenceResult::Running) {
         EndSequence(result, reason);
-        m_sequenceRecovery.clearMove = false;
+        m_clearSequencePath = false;
         intent.reset();
         intent.moveClearReason = BotMoveClearReason::Sequence;
         return intent;
@@ -2787,6 +2684,14 @@ std::optional<Vector> BotController::PatrolWaypoint(const Vector& belief)
     return {};
 }
 
+BotLearn::Phase BotController::TravelPhase(bool investigate) const
+{
+    return investigate                                            ? BotLearn::Phase::Investigate
+         : fabsf(movement.GetCurrentPathDirection().z) > .1f      ? BotLearn::Phase::Stairs
+         : movement.GetDistanceToNextCorner().value_or(999) > 96 ? BotLearn::Phase::Travel
+                                                                  : BotLearn::Phase::Check;
+}
+
 BotLearn::MotionRequest BotController::AdvanceTravel(bool investigate)
 {
     const auto& model  = BotLearn::Active();
@@ -2801,17 +2706,15 @@ BotLearn::MotionRequest BotController::AdvanceTravel(bool investigate)
     q.rules           = model.rules;
     q.key.family      = weapon->GetWeaponClass();
     q.weapon          = BotCapture::WeaponVariant(weapon);
+    q.minimumMs       = 400;
     q.stance          = controlledEnt->maxs.z <= PRONE_MAXS_Z ? 2 : controlledEnt->maxs.z <= CROUCH_RUN_MAXS_Z ? 1 : 0;
     q.features.known  = BotLearn::Features::Health;
     q.features.health = controlledEnt->health;
-    q.key.phase       = investigate                                           ? BotLearn::Phase::Investigate
-                      : fabsf(dir.z) > .1f                                    ? BotLearn::Phase::Stairs
-                      : movement.GetDistanceToNextCorner().value_or(999) > 96 ? BotLearn::Phase::Travel
-                                                                              : BotLearn::Phase::Check;
+    q.key.phase       = TravelPhase(investigate);
     Vector                pos = controlledEnt->origin;
     BotLearn::TravelFrame frame {
         level.inttime, level.intframetime, {pos.x, pos.y, pos.z},
-          dir.toYaw(), sv_runspeed->value
+          dir.toYaw(), sv_runspeed->value, m_posture.Current(level.inttime), m_posture.Busy(level.inttime)
     };
     if (g_bot_debug_reaction->integer >= 2 && level.inttime >= m_debugTravelTime) {
         gi.Printf("BOT %d travel variant=%u phase=%d\n", controlledEnt->entnum, q.weapon, int(q.key.phase));
@@ -2820,6 +2723,64 @@ BotLearn::MotionRequest BotController::AdvanceTravel(bool investigate)
     return m_travel.Advance(
         model, q, frame, m_combat.aimSeed, BotLearn::CheckRoute(*controlledEnt, movement, m_travel.Basis(frame.tangent))
     );
+}
+
+// Choose how to stand between gestures from the recorded player. False when there is too little evidence.
+bool BotController::AdvancePosture(BotLearn::Phase phase, bool travelling)
+{
+    const auto& model  = BotLearn::Active();
+    auto       *weapon = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
+    if (!model.gestures.Count() || !weapon) {
+        return false;
+    }
+    BotLearn::Key key;
+    key.family   = weapon->GetWeaponClass();
+    key.weapon   = BotCapture::WeaponVariant(weapon);
+    key.phase    = phase;
+    key.pressure = 1;
+    if (!m_posture.Advance(model, key, level.inttime, m_combat.aimSeed, travelling)) {
+        return false;
+    }
+    if (m_posture.Lean()) {
+        // Only the head moves sideways. Players lean beside low cover, so do not ask for room for the whole body.
+        Vector right;
+        Vector(0, controlledEnt->GetViewAngles()[YAW], 0).AngleVectors(nullptr, &right);
+        const Vector  eye = controlledEnt->EyePosition();
+        const Vector  box(4, 4, 4);
+        const trace_t hit = G_Trace(
+            eye, vec_zero - box, box, eye + right * (24.f * m_posture.Lean()), controlledEnt, MASK_SOLID, false, "BotLean"
+        );
+        if (hit.startsolid || hit.fraction < 1) {
+            m_posture.Straighten();
+        }
+    }
+    if (m_posture.Glide()) {
+        // Look where there is something to see, such as into the next corner. Never run along staring at a wall.
+        const Vector eye  = controlledEnt->EyePosition();
+        const float  path = movement.GetCurrentPathDirection().toYaw();
+        auto         open = [&](float angle)
+        {
+            Vector ahead;
+            Vector(0, path + angle, 0).AngleVectors(&ahead);
+            return 256.f
+                 * G_Trace(eye, vec_zero, vec_zero, eye + ahead * 256.f, controlledEnt, MASK_SOLID, false, "BotGlide")
+                       .fraction;
+        };
+        float seen = open(m_posture.Glide());
+        if (m_posture.Fresh(level.inttime)) {
+            const float other = open(-m_posture.Glide());
+            if (other > 1.5f * seen) {
+                m_posture.MirrorGlide();
+                seen = other;
+            }
+            if (seen < 128) {
+                m_posture.EndGlide();
+            }
+        } else if (seen < 64) {
+            m_posture.EndGlide();
+        }
+    }
+    return true;
 }
 
 BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPerceptionSnapshot& snapshot)
@@ -2834,7 +2795,7 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
     BotTacticalIntent intent;
     intent.reset();
 
-    if (snapshot.anchorActive && snapshot.overwatchActive) {
+    if (snapshot.overwatchActive) {
         if (movement.IsPositionBanned(m_overwatch.standPos)) {
             ClearOverwatchAnchor("stand pos banned", true);
             intent.reset();
@@ -2843,10 +2804,9 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
 
         intent.mode         = BotTacticalMode::Overwatch;
         intent.stuckPolicy  = BotStuckPolicy::Ignore;
-        intent.anchorActive = true;
         intent.lockPosition = true;
 
-        const float holdRadiusSq      = Square(16.0f);
+        const bool  returning         = snapshot.anchorDistSq > Square(16.0f);
         const float combatLeashSq     = Square(1024.0f);
         const int   approachTimeoutMs = 15000;
         const int   returnTimeoutMs   = 4000;
@@ -2866,9 +2826,7 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
                 m_overwatch.travelPauseSince = 0;
             }
 
-            if (snapshot.anchorDistSq > holdRadiusSq) {
-                intent.anchorReturning = true;
-
+            if (returning) {
                 if (!movement.CanMoveTo(m_overwatch.standPos)) {
                     m_overwatch.pathFailCount++;
                     if (m_overwatch.pathFailCount >= maxPathFailures) {
@@ -2922,7 +2880,7 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
             }
         }
 
-        if (!intent.anchorReturning && !snapshot.attackActive && level.inttime >= m_overwatch.scanTime) {
+        if (!returning && !snapshot.attackActive && level.inttime >= m_overwatch.scanTime) {
             m_overwatch.scanTime = level.inttime + 800 + (int)BotRandom(700.0f);
 
             Vector baseDir = m_overwatch.lookDir;
@@ -2974,7 +2932,6 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
         if (level.inttime >= m_idle.pauseTime) {
             m_idle.pausing = false;
             if (BotRandomOneIn(4)) {
-                m_idle.walking  = true;
                 m_idle.walkTime = level.inttime + 2000 + (int)BotRandom(3000.0f);
             }
         } else {
@@ -3020,7 +2977,7 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
     } else {
         // Changed in OPM
         //  Pause on arrival or at a sharp corner of the path, rather than at a random moment
-        Vector pathDir;
+        Vector pathDir = vec_zero;
         bool   corner = false;
 
         if (movement.IsMoving()) {
@@ -3040,30 +2997,20 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
                 || (corner && BotRandomOneIn(BOT_IDLE_CORNER_PAUSE_ONE_IN)))) {
             const int duration = corner ? 800 + (int)BotRandom(1200.0f) : 1500 + (int)BotRandom(2500.0f);
 
+            m_idle.lookClip.Stop();
+            const bool clip = !corner && StartIdleLookClip(duration);
             m_idle.pausing         = true;
             m_idle.atCorner        = corner;
-            m_idle.pauseTime       = level.inttime + duration;
+            m_idle.pauseTime       = level.inttime + (clip ? m_idle.lookClip.Duration() : duration);
             m_idle.lookTime        = level.inttime + (corner ? 0 : 500);
             m_idle.pauseLookDir    = corner ? pathDir : vec_zero;
             m_idle.nextPauseTime   = m_idle.pauseTime + BOT_IDLE_PAUSE_GAP_MS + (int)BotRandom(BOT_IDLE_PAUSE_GAP_MS);
             m_idle.lastPathDir     = vec_zero;
             intent.moveClearReason = BotMoveClearReason::IdlePause;
             intent.run             = false;
-
-            m_idle.lookClip.Stop();
-            if (!corner && StartIdleLookClip(duration)) {
-                m_idle.pauseTime     = level.inttime + m_idle.lookClip.Duration();
-                m_idle.nextPauseTime = m_idle.pauseTime + BOT_IDLE_PAUSE_GAP_MS + (int)BotRandom(BOT_IDLE_PAUSE_GAP_MS);
-            }
             return intent;
         }
     }
-
-    if (m_idle.walking && level.inttime >= m_idle.walkTime) {
-        m_idle.walking = false;
-    }
-
-    intent.run = !m_idle.walking;
 
     Vector beliefPos = beliefMap.GetHighestBeliefPos(controlledEnt->origin);
     if (beliefPos != vec_zero && controlledEnt->CanSee(beliefPos, m_profile.spotPeripheralFov, 2048, false)) {
@@ -3071,49 +3018,6 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
         intent.aimTarget = beliefPos;
     } else {
         intent.aimType = BotAimDirective::AimAlongPath;
-
-        if (movement.IsMoving() && g_bot_run_gaze->integer && !controlledEnt->GetLadder()) {
-            if (const std::optional<Vector> target = RunGazeTarget()) {
-                intent.aimType   = BotAimDirective::AimAtPoint;
-                intent.aimTarget = *target;
-            }
-        } else if (movement.IsMoving()) {
-            if (m_idle.scanTarget != vec_zero) {
-                if (level.inttime >= m_idle.scanUntil) {
-                    m_idle.scanTarget   = vec_zero;
-                    m_idle.scanNextTime = level.inttime + 2000 + (int)BotRandom(3000.0f);
-                } else {
-                    intent.aimType   = BotAimDirective::AimAtPoint;
-                    intent.aimTarget = m_idle.scanTarget;
-                }
-            } else if (level.inttime >= m_idle.scanNextTime) {
-                Vector eyePos    = controlledEnt->EyePosition();
-                Vector tryAngles = rotation.GetTargetAngles();
-                tryAngles.y += G_CRandom(60.0f);
-                tryAngles.x = G_CRandom(15.0f);
-
-                Vector forward;
-                AngleVectors(tryAngles, forward, NULL, NULL);
-
-                trace_t tr = G_Trace(
-                    eyePos,
-                    vec_zero,
-                    vec_zero,
-                    eyePos + forward * 4096.0f,
-                    controlledEnt,
-                    MASK_SOLID,
-                    false,
-                    "BotPatrolScan"
-                );
-
-                if (tr.fraction > 0 && (tr.endpos - eyePos).lengthSquared() >= Square(256)) {
-                    m_idle.scanTarget = tr.endpos;
-                    m_idle.scanUntil  = level.inttime + 500 + (int)BotRandom(1500.0f);
-                } else {
-                    m_idle.scanNextTime = level.inttime + 500;
-                }
-            }
-        }
     }
 
     if (movement.WasGivenUp()) {
@@ -3176,7 +3080,7 @@ BotResolvedCommand BotController::ResolveIntents(
     resolved.hazardMode     = hazard.mode;
     resolved.attackLeft     = BotButtonAction::Clear;
     resolved.attackRight    = BotButtonAction::Clear;
-    resolved.run            = !(m_idle.pausing || m_combat.standingStill || m_idle.walking);
+    resolved.run            = !(m_idle.pausing || m_combat.standingStill || level.inttime < m_idle.walkTime);
     resolved.leanDir        = m_idle.leanDir;
     BotSetMoveClearReason(resolved.moveClearReason, perceptionClearReason);
     BotSetMoveClearReason(resolved.moveClearReason, transitionClearReason);
@@ -3319,6 +3223,23 @@ BotResolvedCommand BotController::ResolveIntents(
     } else if (travel.id || m_travel.Active()) {
         m_travel.Interrupt();
     }
+
+    if (ordinaryPath && movement.IsMoving() && !resolved.travel.id && !tactical.lockPosition && !m_idle.pausing
+        && !IsScriptControlled() && !controlledEnt->GetLadder()) {
+        const bool posture = AdvancePosture(TravelPhase(investigating), true);
+        if (posture) {
+            resolved.leanDir = m_posture.Lean();
+        }
+        if (g_bot_run_gaze->integer && resolved.aimType == BotAimDirective::AimAlongPath) {
+            resolved.glide = m_glide.Advance(
+                posture ? m_posture.Glide() : 0, movement.GetCurrentPathDirection().toYaw(), level.inttime
+            );
+        }
+    }
+
+    const bool gaze = ordinaryPath && movement.IsMoving() && g_bot_run_gaze->integer
+                   && !controlledEnt->GetLadder() && !IsScriptControlled() && !tactical.lockPosition;
+    resolved.aimType = BotTravelView(resolved.aimType, gaze, resolved.travel.id != 0);
     return resolved;
 }
 
@@ -3530,8 +3451,9 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
     case BotAimDirective::AimAtPoint:
         rotation.AimAt(command.aimTarget);
         break;
+    case BotAimDirective::TravelAngles:
     case BotAimDirective::AimAlongPath:
-        AimAtAimNode();
+        AimAtAimNode(command.glide);
         break;
     case BotAimDirective::SetAngles:
         rotation.SetTargetAngles(command.aimAngles);
@@ -3577,7 +3499,7 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         if (travel.id && !ordinary) {
             m_travel.Interrupt();
         }
-        if (ordinary && travel.id && g_bot_run_gaze->integer && command.aimType == BotAimDirective::AimAlongPath) {
+        if (ordinary && command.aimType == BotAimDirective::TravelAngles) {
             rotation.SetTargetAngles(Vector(travel.step.pitch, AngleMod(travel.basis + travel.step.yaw), 0));
         }
         if (command.aimType != BotAimDirective::PlayAngles && command.aimType != BotAimDirective::TrackAngles) {
@@ -3765,8 +3687,8 @@ void BotController::UpdateBotStates(void)
         }
     }
     BotMoveClearReason perceptionClearReason = RefreshPerceptionState();
-    if (m_sequenceRecovery.clearMove) {
-        m_sequenceRecovery.clearMove = false;
+    if (m_clearSequencePath) {
+        m_clearSequencePath = false;
         BotSetMoveClearReason(perceptionClearReason, BotMoveClearReason::Sequence);
     }
     BotPerceptionSnapshot snapshot = BuildPerceptionSnapshot();
@@ -4296,18 +4218,11 @@ AimAtAimNode
 Make the bot face toward the current path
 ====================
 */
-void BotController::AimAtAimNode(void)
+void BotController::AimAtAimNode(float offset)
 {
-    Vector goal;
-
     if (!movement.IsMoving()) {
         return;
     }
-
-    //goal = movement.GetCurrentGoal();
-    //if (goal != controlledEnt->origin) {
-    //    rotation.AimAt(goal);
-    //}
 
     if (controlledEnt->GetLadder()) {
         Vector vAngles = movement.GetCurrentPathDirection().toAngles();
@@ -4319,6 +4234,7 @@ void BotController::AimAtAimNode(void)
         Vector targetAngles;
         targetAngles   = movement.GetCurrentPathDirection().toAngles();
         targetAngles.x = 0;
+        targetAngles.y = AngleMod(targetAngles.y + offset);
         rotation.SetTargetAngles(targetAngles);
     }
 }
@@ -4637,11 +4553,12 @@ void BotController::Spawned(void)
     m_attention = {};
     m_pace      = {};
     m_travel = {};
+    m_posture = {};
     m_patrol = {};
     m_debugWaypoint.reset();
     m_debugTravelTime = 0;
     StopSequence("the bot respawned");
-    m_sequenceRecovery.reset();
+    m_clearSequencePath = false;
     FinishActiveScriptCommand(BotScriptCommandStatus::Cancelled);
     m_randomSeed = ((controlledEnt ? controlledEnt->entnum : 0) + 1) * 1103515245u ^ level.inttime;
     m_combat.reset();
@@ -4712,6 +4629,7 @@ void BotController::Killed(const Event& ev)
     m_team.lastReport = level.inttime;
     m_attention = {};
     m_pace      = {};
+    m_posture = {};
     m_travel.Interrupt();
     m_combat.search = {};
 

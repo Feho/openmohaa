@@ -1,3 +1,4 @@
+#include "playerbot_view.h"
 #include "playerbot_combat_aim.h"
 #include "playerbot_combat_model.h"
 #include <cmath>
@@ -12,6 +13,17 @@ using namespace BotLearn;
             std::exit(1);                                            \
         }                                                            \
     } while (false)
+
+using View = BotAimDirective;
+static_assert(BotProfileScatter(true, View::AimAtPoint));
+static_assert(!BotProfileScatter(false, View::AimAtPoint));
+static_assert(!BotProfileScatter(true, View::PlayAngles));
+static_assert(!BotProfileScatter(true, View::TrackAngles));
+static_assert(BotTravelView(View::AimAlongPath, true, true) == View::TravelAngles);
+static_assert(BotTravelView(View::AimAlongPath, false, true) == View::AimAlongPath);
+static_assert(BotTravelView(View::AimAlongPath, true, false) == View::AimAlongPath);
+static_assert(BotTravelView(View::AimAtPoint, true, true) == View::AimAtPoint);
+static_assert(BotTravelView(View::PlayAngles, true, true) == View::PlayAngles);
 
 static void Attention()
 {

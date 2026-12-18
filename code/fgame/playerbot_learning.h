@@ -4,7 +4,7 @@
 namespace BotLearn
 {
     struct Model;
-    const Model& Active();
+    const Model& Active(); // Empty while g_bot_use_learning is 0
     uint64_t     Rules();
     void         Frame(uint64_t rules, int time, bool collecting);
     void         Observe(const BotCapture::Window& window);

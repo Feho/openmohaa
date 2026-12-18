@@ -27,7 +27,7 @@ There is no skill system yet, however some settings can be modified to alter bot
 
 ### Personal match memory
 
-Bots remember where they were hurt or killed for up to two minutes, including across respawns. Repeated danger lowers the patrol score for approaches through that area. The bot can still cross it. Seeing the same opponent in roughly the same place after a gap can bias running glances toward that direction when `g_bot_run_gaze` is enabled. These observations expire within a minute of the earlier sighting. Disconnects and team changes clear the affected opponent history.
+Bots remember where they were hurt or killed for up to two minutes, including across respawns. Repeated danger lowers the patrol score for approaches through that area. The bot can still cross it.
 
 This works with capture off. Each bot keeps its own history in memory until match end. Nothing is written to the learning model. Set `g_bot_debug_reaction 2` briefly to log local risk at death, repeated sightings and match cleanup. A repeated sighting alone does not establish that the bot looked back.
 
@@ -120,7 +120,7 @@ Random delay added before shooting the enemy.
 
 #### Description
 
-Controls how accurate bots are when shooting.
+Scales the fallback aim offset for a visible opponent. A profile can override it with `aimSpreadMult`. Learned aim corrections bypass the offset. The weapon still applies its own spread.
 
 #### Usage
 
@@ -244,7 +244,20 @@ To teach pace, enable `g_bot_autorecord 3` before playing. After disconnect, run
 
 Bots choose their own patrol destinations. Human visits and approaches can influence a nearby waypoint when the map name and geometry match. Bots verify clearance and reachability before using it. On unfamiliar maps, compatible short movement and gaze gestures can still transfer. Bots keep their usual navigation when evidence is sparse or a route is blocked. After a fight they plan from their current position.
 
-`botlearn status` reports the number of spatial cells across all maps in the active model. The limit is 768. Snapshots created before spatial learning start with zero cells. Set `g_bot_debug_reaction 2` briefly to log active travel weapon variants, travel steps and waypoint decisions. The waypoint lines show eligible and rejected candidates, the starting position, the issued destination and arrival within 48 units. A fallback means ordinary patrol chose the route. Set `g_bot_run_gaze 0` to disable learned running gaze. The old `botseq patrol`, `g_bot_patrol_take_*` and `g_bot_take_mark_margin` controls have been retired.
+`botlearn status` reports the number of spatial cells across all maps in the active model. The limit is 768. Snapshots created before spatial learning start with zero cells. Set `g_bot_debug_reaction 2` briefly to log active travel weapon variants, travel steps and waypoint decisions. The waypoint lines show eligible and rejected candidates, the starting position, the issued destination and arrival within 48 units. A fallback means ordinary patrol chose the route.
+### `g_bot_use_learning`
+
+**Default**: `1`
+
+Set to `0` to make bots ignore the learned human model: gestures, aim corrections, patrol places and walking preferences. Change it at any time from the server console to compare both behaviors. A gesture already under way can take up to about two seconds to finish. Learning from human play continues and saved data is not changed. Use `botlearn freeze` to pause learning instead.
+
+### Running gaze and stationary looks
+
+With `g_bot_run_gaze 1` (default), an accepted travel gesture can guide the view along an ordinary path. Between gestures, the bot can also run diagonally while looking to the side, as often and as long as the recorded player. Otherwise it looks along its path. Set `g_bot_run_gaze 0` to keep the view on the path during gestures too. The bot still follows its path, investigates sounds and reacts to threats. Movement gestures can still run.
+
+At a patrol stop, `g_bot_look_clips 1` (default) lets the bot use a stationary look from an automatic human patrol recording. If no clip fits, it looks toward likely activity or scans nearby. A short corner stop starts by looking along the new path.
+
+### Combat behavior
 
 Bots track a delayed sighting and preserve recognition for up to 350 ms of lost visibility. They stop automatic fire on sight loss and keep the last observed aim point for follow-through. A substantially closer visible threat can draw focus after a sampled response delay. With sufficient evidence, a bot can apply a human angular correction during acquisition, exposure or engagement. The controller skips its usual artificial scatter and overshoot during the correction. Weapon spread and firing cadence still apply. Sparse or incompatible data falls back to profile aim. With enough compatible human examples, bots can also strafe, crouch, lean, react to hits and pause between shots. A short move behind cover can lead to a peek and retreat. Bots check the route from their current position and abandon blocked steps. Script orders and grenade avoidance take priority.
 
@@ -255,6 +268,8 @@ At `g_bot_debug_reaction 2`, search lines give the chosen action, side, whether 
 A learned reload or weapon change is a request. The game checks weapon state, ammunition and inventory. The recording identifies the starting gun, so a bot chooses an available alternative when switching. Unsupported weapons and missing movement examples keep the usual controller behavior.
 
 Use `g_bot_debug_reaction 1` for bot traits, focus changes, remaining reaction time and stress. Level `2` logs pace choices when evidence exists. Pace 0 uses ordinary behavior, 1 walks and 2 runs. Level `3` adds per-frame run input and observed horizontal speed on moving path frames. Level `2` also prints the gesture ID, target slot and angular correction on each learned aim frame. Motion lines show the gesture ID, forward and lateral displacement in the target frame and the equipment action number (0 for none, 10 for reload, 11 for switch). Return it to `0` after testing to limit console output.
+
+### Storage and administration
 
 Each gesture retains 100–2,000 ms of local movement, relative view angles, lean, stance, jump, ground and reload state, held buttons and button changes. Entry context includes the action, previous action, phase, weapon, health, available clip count, visible target range and bearing when known, evidence quality and bot-opponent flag. These movement patterns may be identifying. The server keeps up to four gestures per connection per detailed context, 64 per action, phase and weapon family, and 2,048 or 480 KiB of gesture records per model, whichever fills first. It rotates examples from the largest groups. Snapshot validation, rollback, export and import cover the gestures and aggregates together. Older aggregate-only snapshots load with an empty library.
 

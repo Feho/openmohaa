@@ -23,7 +23,7 @@ namespace BotLearn
             return {};
         }
         if (!plan) {
-            if (f.now < nextSearch) {
+            if (f.leaning || f.now < nextSearch) {
                 return {};
             }
             auto draw = [&]()
@@ -35,14 +35,16 @@ namespace BotLearn
             Key key {q.key.family, q.weapon, q.key.phase, last};
             key.pressure = 1;
             float gate   = draw();
-            q.key.action = model.SampleTransition(key, gate, draw());
+            // A plan here must leave the entry point, so a hold or a retreat never qualifies.
+            constexpr uint32_t wanted = Mask(Action::Advance, Action::Strafe, Action::Turn, Action::Duck, Action::Lean);
+            q.key.action              = model.SampleTransition(key, gate, draw(), wanted, model.gestures.Usable(q));
             // Jump decisions belong to path execution, including the edge and landing probes.
-            if (q.key.action == Action::None || q.key.action == Action::Jump || q.key.action >= Action::Fire) {
+            if (q.key.action == Action::None || q.key.action == Action::Jump || q.key.action >= Action::Fire
+                || (f.posture && q.key.action == Action::Lean)) {
                 return {};
             }
             q.features.previous = last;
             q.lastId            = previous;
-            q.mirror            = draw() < .5f;
             plan                = model.gestures.Adapt(
                 q,
                 seed,

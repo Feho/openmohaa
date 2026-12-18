@@ -204,18 +204,6 @@ void BotRotation::SetExactAngles(usercmd_t& botcmd, usereyes_t& eyeinfo, const V
 
 /*
 ====================
-GetTargetAngles
-
-Return the target angle
-====================
-*/
-const Vector& BotRotation::GetTargetAngles() const
-{
-    return m_vTargetAng;
-}
-
-/*
-====================
 SetTargetAngles
 
 Set the bot's angle

@@ -44,8 +44,6 @@ static constexpr float BOT_LOOK_SAME_HOLD = 20.0f;
 // Steps of the fan, and how far a hold may land on either side of a step
 static constexpr float BOT_LOOK_FAN_STEP    = 360.0f / BOT_LOOK_FAN_SIZE;
 static constexpr float BOT_LOOK_HOLD_JITTER = 5.0f;
-// A clip not played for longer than this was interrupted, it does not resume
-static constexpr int BOT_LOOK_MAX_GAP_MS = 250;
 // The played view never looks further up or down than this
 static constexpr float BOT_LOOK_MAX_PITCH = 35.0f;
 
@@ -155,7 +153,6 @@ bool BotLookPlayback::Start(
     m_fan        = fan;
     m_startPitch = pitch;
     m_startTime   = time;
-    m_lastTime    = time;
     m_speed       = speed;
     m_maxClipTime = maxMs * speed;
     m_yaws.assign(m_points.size(), 0.0f);

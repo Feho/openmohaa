@@ -295,9 +295,7 @@ cvar_t *g_bot_initial_spawn_delay;
 cvar_t *g_bot_manualmove;
 
 // Added in OPM
-//  Combat strafing and grenade avoidance cvars
-cvar_t *g_bot_strafe_interval;
-cvar_t *g_bot_strafe_random_interval;
+//  Grenade avoidance and aim interpolation
 cvar_t *g_bot_grenade_avoid_radius;
 cvar_t *g_bot_aim_lerp_speed;
 cvar_t *g_bot_crouch_chance;
@@ -311,7 +309,6 @@ cvar_t *g_bot_debug_beliefs;
 cvar_t *g_bot_debug_reaction;
 cvar_t *g_bot_debug_state;
 cvar_t *g_bot_tactical_commit_ms;
-cvar_t *g_bot_tactical_break_dist;
 cvar_t *g_bot_tactical_min_score;
 cvar_t *g_bot_tactical_min_reach;
 cvar_t *g_bot_debug_tactical_spots;
@@ -319,6 +316,7 @@ cvar_t *g_bot_investigate_max;
 cvar_t *g_bot_investigate_radius;
 cvar_t *g_bot_look_clips;
 cvar_t *g_bot_run_gaze;
+cvar_t *g_bot_use_learning;
 cvar_t *g_bot_autorecord;
 cvar_t *g_bot_autorecord_max;
 cvar_t *g_bot_style_seed;
@@ -743,9 +741,7 @@ void CVAR_Init(void)
     g_bot_manualmove = gi.Cvar_Get("g_bot_manualmove", "0", 0);
 
     // Added in OPM
-    //  Combat strafing, grenade avoidance, aim lerp cvars
-    g_bot_strafe_interval        = gi.Cvar_Get("g_bot_strafe_interval", "0.5", 0);
-    g_bot_strafe_random_interval = gi.Cvar_Get("g_bot_strafe_random_interval", "1.5", 0);
+    //  Grenade avoidance and aim interpolation
     g_bot_grenade_avoid_radius   = gi.Cvar_Get("g_bot_grenade_avoid_radius", "512", 0);
     g_bot_aim_lerp_speed         = gi.Cvar_Get("g_bot_aim_lerp_speed", "4.0", 0);
     g_bot_crouch_chance          = gi.Cvar_Get("g_bot_crouch_chance", "40", 0);
@@ -759,7 +755,6 @@ void CVAR_Init(void)
     g_bot_debug_reaction         = gi.Cvar_Get("g_bot_debug_reaction", "0", 0);
     g_bot_debug_state            = gi.Cvar_Get("g_bot_debug_state", "0", 0);
     g_bot_tactical_commit_ms     = gi.Cvar_Get("g_bot_tactical_commit_ms", "300", 0);
-    g_bot_tactical_break_dist    = gi.Cvar_Get("g_bot_tactical_break_dist", "512", 0);
     g_bot_tactical_min_score     = gi.Cvar_Get("g_bot_tactical_min_score", "0.25", 0);
     g_bot_tactical_min_reach     = gi.Cvar_Get("g_bot_tactical_min_reach", "512", 0);
     g_bot_debug_tactical_spots   = gi.Cvar_Get("g_bot_debug_tactical_spots", "0", 0);
@@ -767,8 +762,10 @@ void CVAR_Init(void)
     g_bot_investigate_radius     = gi.Cvar_Get("g_bot_investigate_radius", "2048", 0);
     // 1: bots look around like the recorded clips in bots/learning, 0: always the scripted sweep
     g_bot_look_clips             = gi.Cvar_Get("g_bot_look_clips", "1", 0);
-    // 1: running bots look aside like players do, 0: the older glances at points of interest
+    // 1: the view of moving bots follows recorded human gestures, 0: it stays along the path
     g_bot_run_gaze               = gi.Cvar_Get("g_bot_run_gaze", "1", 0);
+    // 1: bots use the learned human model, 0: generic behavior only. Collection and saved data are not affected.
+    g_bot_use_learning           = gi.Cvar_Get("g_bot_use_learning", "1", 0);
     // 1: the human players are recorded in takes of 25 s on their own (rec_NNN), without their names.
     // 2 includes diagnostic bot takes. 3 observes humans in memory only. 0 disables automatic capture.
     g_bot_autorecord             = gi.Cvar_Get("g_bot_autorecord", "3", 0);

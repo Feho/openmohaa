@@ -71,12 +71,13 @@ namespace BotLearn
                 return float(seed >> 8) / 16777216.f;
             };
             Key key;
-            key.family   = q.key.family;
-            key.weapon   = q.weapon;
-            key.phase    = q.key.phase;
-            key.range    = q.features.range < 256 ? 1 : q.features.range < 1024 ? 2 : 3;
-            float gate   = draw();
-            q.key.action = model.SampleTransition(key, gate, draw());
+            key.family = q.key.family;
+            key.weapon = q.weapon;
+            key.phase  = q.key.phase;
+            key.range  = q.features.range < 256 ? 1 : q.features.range < 1024 ? 2 : 3;
+            float gate = draw();
+            // Only view angles are used, so any action with a fitting example will do.
+            q.key.action = model.SampleTransition(key, gate, draw(), ~0u, model.gestures.Usable(q));
             if (q.key.action == Action::None) {
                 return {};
             }
