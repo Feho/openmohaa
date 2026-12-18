@@ -85,6 +85,7 @@ float AngleDifference(float ang1, float ang2)
 //  set by SetAimParameters() at spawn. Cvars are no longer read here.
 void BotRotation::TurnThink(usercmd_t& botcmd, usereyes_t& eyeinfo)
 {
+    tracking[0] = tracking[1] = {};
     float maxChange = Q_max(360, m_fTurnSpeed);
 
     if (m_vTargetAng[PITCH] > 180) {
@@ -182,6 +183,12 @@ void BotRotation::WriteAngles(usercmd_t& botcmd, usereyes_t& eyeinfo) const
 
 void BotRotation::ApplyAngles(usercmd_t& botcmd, usereyes_t& eyeinfo, const Vector& vAngles)
 {
+    tracking[0] = tracking[1] = {};
+    SetExactAngles(botcmd, eyeinfo, vAngles);
+}
+
+void BotRotation::SetExactAngles(usercmd_t& botcmd, usereyes_t& eyeinfo, const Vector& vAngles)
+{
     m_vCurrentAng        = vAngles;
     m_vCurrentAng[PITCH] = AngleNormalize180(vAngles[PITCH]);
     m_vCurrentAng[YAW]   = AngleMod(vAngles[YAW]);
@@ -235,4 +242,15 @@ void BotRotation::AimAt(Vector vPos)
     vectoangles(vDelta, vTarget);
 
     SetTargetAngles(vTarget);
+}
+
+// Learned corrections already contain overshoot and tracking error.
+void BotRotation::TrackAngles(usercmd_t& botcmd, usereyes_t& eyes, const Vector& target)
+{
+    Vector angles = m_vCurrentAng;
+    for (int i = 0; i < 2; ++i) {
+        angles[i] = tracking[i].Advance(angles[i], target[i], level.frametime, m_fTurnSpeed);
+    }
+    angles[PITCH] = Q_clamp_float(angles[PITCH], -89.f, 89.f);
+    SetExactAngles(botcmd, eyes, angles);
 }

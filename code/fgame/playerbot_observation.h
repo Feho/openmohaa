@@ -8,6 +8,7 @@ class Vector;
 
 namespace BotCapture
 {
+    int  WeaponVariant(Weapon *weapon);
     void Frame();
     void Reset();
     void Shutdown();

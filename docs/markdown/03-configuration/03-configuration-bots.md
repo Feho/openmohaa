@@ -68,7 +68,7 @@ Random time added to the continuous firing duration.
 
 #### Description
 
-The minimum delay before shooting the enemy.
+The minimum delay before shooting, measured from the first perception of the threat. Time spent spotting counts toward the delay. Bot profiles can override this value.
 
 ### `g_bot_attack_react_random_delay`
 
@@ -201,7 +201,11 @@ The recorder keeps two seconds of recent history per human. Contact, an attack, 
 
 ### Human learning
 
-**Modes 1–3 persist aggregates and short human gestures by default.** The server stores conditional action counts, recent weights, evidence quality, bot-opponent weight, session counts and supported style averages. It does not write connection keys, raw combat timelines or individual style vectors. A style needs three contributing sessions. Reconnecting can count as a new session. The current controller continues to use its existing decisions while the model collects evidence.
+**Modes 1–3 persist aggregates and short human gestures by default.** The server stores conditional action counts, recent weights, evidence quality, bot-opponent weight, session counts and supported style averages. It does not write connection keys, raw combat timelines or individual style vectors. A style needs three contributing sessions. Reconnecting can count as a new session. Bots can use a compatible published model for combat aim and initial trigger timing even when capture is off or frozen.
+
+Bots track a delayed sighting and preserve recognition for up to 350 ms of lost visibility. They stop automatic fire on sight loss and keep the last observed aim point for follow-through. A substantially closer visible threat can draw focus after a sampled response delay. With sufficient evidence, a bot can apply a human angular correction during acquisition, exposure or engagement. The controller skips its usual artificial scatter and overshoot during the correction. Weapon spread and firing cadence still apply. Sparse or incompatible data falls back to profile aim. Recorded movement and button presses do not drive live actions.
+
+Use `g_bot_debug_reaction 1` for focus changes and remaining reaction time. Level `2` also prints the gesture ID, target slot and angular correction on each learned aim frame. Return it to `0` after testing to limit console output.
 
 Each gesture retains 100–2,000 ms of local movement, relative view angles, lean, stance, jump, ground and reload state, held buttons and button changes. Entry context includes the action, previous action, phase, weapon, health, available clip count, visible target range and bearing when known, evidence quality and bot-opponent flag. These movement patterns may be identifying. The server keeps up to four gestures per connection per detailed context, 64 per action, phase and weapon family, and 2,048 or 480 KiB of gesture records per model, whichever fills first. It rotates examples from the largest groups. Snapshot validation, rollback, export and import cover the gestures and aggregates together. Older aggregate-only snapshots load with an empty library.
 

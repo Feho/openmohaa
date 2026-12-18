@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #pragma once
 
+#include "playerbot_combat_aim.h"
 #include "player.h"
 #include "navigate.h"
 #include "navigation_path.h"
@@ -251,6 +252,7 @@ public:
 
     void SetControlledEntity(Player *newEntity);
 
+    void          TrackAngles(usercmd_t& botcmd, usereyes_t& eyes, const Vector& target);
     void          TurnThink(usercmd_t& botcmd, usereyes_t& eyeinfo);
     const Vector& GetTargetAngles() const;
     void          SetTargetAngles(Vector vAngles);
@@ -270,6 +272,7 @@ public:
     void ApplyAngles(usercmd_t& botcmd, usereyes_t& eyeinfo, const Vector& vAngles);
 
 private:
+    void SetExactAngles(usercmd_t& botcmd, usereyes_t& eyes, const Vector& angles);
     void WriteAngles(usercmd_t& botcmd, usereyes_t& eyeinfo) const;
 
 private:
@@ -277,6 +280,7 @@ private:
 
     Vector m_vTargetAng;
     Vector m_vCurrentAng;
+    BotLearn::Axis tracking[2];
     Vector m_vAngDelta;
     Vector m_vAngSpeed;
 
@@ -316,8 +320,11 @@ struct BotCombatState {
     int    attackStopAimTime    = 0;        // When to stop aiming at last known position
     int    lastBurstTime        = 0;        // When last burst fire pause started
     int    lastSeenTime         = 0;        // When enemy was last seen
-    int    lastUnseenTime       = 0;        // When enemy became unseen
-    int    reactionReadyTime    = 0;        // Fixed sampled time when bot may fire after reacquiring an enemy
+    BotLearn::Reaction                        reaction;
+    BotLearn::Aim                             aim;
+    BotLearn::PendingFocus<SafePtr<Sentient>> challenger;
+    int                                       spotSince = 0, nextScan = 0;
+    uint32_t                                  aimSeed              = 1;
     int    continuousFireTime   = 0;        // How long we've been firing continuously
     int    lastWeaponSwitchTime = 0;        // When last weapon switch was attempted
     Vector aimOffset            = vec_zero; // Current aim offset from target center
@@ -325,7 +332,6 @@ struct BotCombatState {
     float  aimRaise             = 0.0f;     // Current height of the aim point above the chest
     float  aimRaiseTarget       = 0.0f;     // Chest or head (lerped toward)
     int    lastAimTime          = 0;        // Last time aim offset was updated
-    int    aimLerpStartTime     = 0;        // When aim lerp started
     int    strafeTime           = 0;        // When to change strafe direction
     int    strafeDir            = 0;        // Current strafe direction
     bool   standingStill        = false;    // Standing still to aim
@@ -347,7 +353,8 @@ struct BotCombatState {
  */
 struct BotEnemyState {
     SafePtr<Sentient> enemy    = NULL;
-    int               eyesTag  = -1;       // Bone tag for enemy's eyes
+    bool              visible  = false;
+    Vector            lastAim  = vec_zero;
     Vector            oldPos   = vec_zero; // Previous known enemy position
     Vector            lastPos  = vec_zero; // Last known enemy position
     Vector            deathPos = vec_zero; // Where enemy died (for avoidance)
@@ -364,6 +371,7 @@ struct BotEnemyState {
 enum class BotEnemyVisibility {
     None,
     Body,
+    Center,
     HeadOnly // Behind low cover, only the head shows
 };
 
@@ -553,6 +561,7 @@ enum class BotAimDirective {
     AimAtPoint,
     AimAlongPath,
     SetAngles,
+    TrackAngles,
     PlayAngles // The exact view, from a recorded clip
 };
 
@@ -627,6 +636,10 @@ struct BotScriptCommandState {
 };
 
 struct BotReactionState {
+    int                damageAt = -1, damageTime = -1;
+    SafePtr<Sentient>  damageSource;
+    BotLearn::Reaction damageReaction;
+    Vector             damagePos        = vec_zero;
     Vector             lookPos          = vec_zero;
     int                lookUntil        = 0;
     BotMoveClearReason moveClearReason  = BotMoveClearReason::None;
@@ -640,10 +653,9 @@ struct BotReactionState {
     // End the current look but keep the glance cooldown running
     void clearLook()
     {
-        const int keepGlanceTime = nextGlanceTime;
-
-        reset();
-        nextGlanceTime = keepGlanceTime;
+        lookPos         = vec_zero;
+        lookUntil       = 0;
+        moveClearReason = BotMoveClearReason::None;
     }
 };
 
@@ -930,7 +942,7 @@ private:
     bool IsValidEnemy(Sentient *sent) const;
     float GetVisionDistance(void) const;
     float GetHorizontalViewOffset(const Vector& pos) const;
-    float GetPassiveSpotRate(Sentient *sent, float distSq, float *traceFov, bool *immediate, bool *forceLook) const;
+    float              GetPassiveSpotRate(Sentient *sent, float distSq, float *traceFov, bool *immediate) const;
     BotEnemyVisibility GetEnemyVisibility(Sentient *sent, float fov, float maxDistance) const;
     void  DecayPassiveSpotAwareness(void);
     bool  AdvancePassiveSpotAwareness(Sentient *sent, float rate);
@@ -963,7 +975,9 @@ private:
     const char *GetHazardModeName(BotHazardMode mode) const;
     const char *GetMoveClearReasonName(BotMoveClearReason reason) const;
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
-    void        StartCombatReactionDelay(void);
+    int         CombatReactionDelay();
+    bool        FriendlyInLineOfFire() const;
+    bool        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target);
     Vector      ProbeLOSPosition(const Vector& targetPos);
     bool        IsMovementScripted(void) const;
     bool        IsInvestigating(void) const;

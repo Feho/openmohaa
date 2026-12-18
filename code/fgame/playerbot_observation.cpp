@@ -315,6 +315,11 @@ namespace BotCapture
         }
     } // namespace
 
+    int WeaponVariant(Weapon *weapon)
+    {
+        return weapon ? Variant(weapon) : 0;
+    }
+
     void Reset()
     {
         // A policy pause invalidates evidence, but is still the same connection.
