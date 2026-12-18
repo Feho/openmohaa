@@ -190,6 +190,20 @@ namespace BotLearn
             );
         } else if (cmd == "stats") {
             Stats(atoi(gi.Argv(2)));
+            if (gi.Argc() == 2) {
+                for (size_t i = 0; i < active.pace.size(); ++i) {
+                    const auto& p = active.pace[i];
+                    gi.Printf(
+                        "botlearn: pace %s walk %.2f run %.2f sessions %u walk share %.3f confidence %.3f\n",
+                        i ? "investigation" : "patrol",
+                        p.walk,
+                        p.run,
+                        p.sessions,
+                        p.WalkShare(),
+                        p.Confidence()
+                    );
+                }
+            }
         } else if (cmd == "profiles") {
             unsigned count = 0;
             for (auto& c : active.styles) {

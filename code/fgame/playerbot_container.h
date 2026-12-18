@@ -25,10 +25,10 @@ namespace BotRecording
             bytes += value;
         }
 
-        void Section(uint16_t type, uint32_t count, const Writer& payload)
+        void Section(uint16_t type, uint32_t count, const Writer& payload, bool optional = false)
         {
             Put(type, 2);
-            Put(0, 2);
+            Put(optional, 2);
             Put(payload.bytes.size(), 4);
             Put(count, 4);
             bytes += payload.bytes;
@@ -39,6 +39,7 @@ namespace BotRecording
         uint16_t      type;
         uint32_t      count;
         const Writer& payload;
+        bool          optional = false;
     };
 
     struct Reader {

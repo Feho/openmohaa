@@ -56,6 +56,15 @@ namespace BotLearn
                 rows.Float(v);
             }
         }
+        Writer pace;
+        for (const auto& p : model.pace) {
+            pace.Float(p.walk);
+            pace.Float(p.run);
+            pace.Float(p.recentWalk);
+            pace.Float(p.recentRun);
+            pace.Put(p.sessions, 4);
+        }
+        OutputSection contexts {5, uint32_t(model.pace.size()), pace, true};
         Writer spatial;
         for (auto& [cell, p] : model.places) {
             spatial.Put(std::get<0>(cell), 8);
@@ -72,7 +81,10 @@ namespace BotLearn
                 spatial.Put(n, 2);
             }
         }
+        OutputSection metadata {1, 1, meta};
+        OutputSection distributions {7, uint32_t(model.buckets.size()), rows};
         OutputSection cells {8, uint32_t(model.places.size()), spatial};
+        OutputSection info {9, 1, manifest};
         if (model.gestures.Count()) {
             Writer library {model.gestures.Encode(model.rules)};
             if (library.bytes.empty()) {
@@ -81,27 +93,21 @@ namespace BotLearn
             return WriteContainer(
                 ModelKind,
                 {
-                    {1, 1,                              meta    },
-                    {6, 1,                              library },
-                    {7, uint32_t(model.buckets.size()), rows    },
-                    cells, {9, 1,                              manifest}
+                    metadata, contexts, {6, 1, library},
+                      distributions, cells, info
             }
             );
         }
-        return WriteContainer(
-            ModelKind,
-            {
-                {1, 1,                              meta    },
-                {7, uint32_t(model.buckets.size()), rows    },
-                cells, {9, 1,                              manifest}
-        }
-        );
+        return WriteContainer(ModelKind, {metadata, contexts, distributions, cells, info});
     }
 
     bool Decode(std::string_view bytes, uint64_t rules, Model& result)
     {
         Sections sections {};
-        if (!rules || !OpenContainer(bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, (1 << 6) | (1 << 8))
+        if (!rules
+            || !OpenContainer(
+                bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, (1 << 5) | (1 << 6) | (1 << 8)
+            )
             || sections[1].count != 1 || sections[9].count != 1 || sections[7].count > MaxBuckets) {
             return false;
         }
@@ -112,6 +118,27 @@ namespace BotLearn
         Model model;
         if (sections[6].bytes.data() && (sections[6].count != 1 || !model.gestures.Decode(sections[6].bytes, rules))) {
             return false;
+        }
+        if (sections[5].bytes.data()) {
+            Reader pace {sections[5].bytes};
+            if (sections[5].count != model.pace.size()) {
+                return false;
+            }
+            for (auto& p : model.pace) {
+                p.walk       = pace.Float();
+                p.run        = pace.Float();
+                p.recentWalk = pace.Float();
+                p.recentRun  = pace.Float();
+                p.sessions   = pace.Get(4);
+                if (!Valid(p.walk) || !Valid(p.run) || !Valid(p.recentWalk) || !Valid(p.recentRun)
+                    || p.recentWalk > p.walk || p.recentRun > p.run || p.walk + p.run > 64.f * p.sessions
+                    || p.walk + p.run < .25f * p.sessions) {
+                    return false;
+                }
+            }
+            if (!pace.Done()) {
+                return false;
+            }
         }
         Reader spatial {sections[8].bytes};
         if (sections[8].count > MaxPlaces) {

@@ -183,6 +183,14 @@ namespace BotCapture
             state.right       = cmd.rightmove;
             state.up          = cmd.upmove;
             if (auto w = p->GetActiveWeapon(WEAPON_MAIN)) {
+                static_assert(BUTTON_RUN == 4 && BUTTON_ATTACKLEFT == 1 && BUTTON_ATTACKRIGHT == 2);
+                if (!p->GetLadder() && !p->IsZoomed() && !p->GetNewActiveWeapon() && Controlled(p)) {
+                    const float gait  = cmd.buttons & BUTTON_RUN ? 1.f : sv_walkspeedmult->value;
+                    const float speed = sv_runspeed->value * gait * w->GetMovementSpeed() * sv_dmspeedmult->value;
+                    if (p->client->ps.speed >= speed - 3 && p->client->ps.speed <= speed + 3) {
+                        state.expectedSpeed = speed;
+                    }
+                }
                 state.weapon      = Variant(w);
                 state.weaponClass = w->GetWeaponClass();
                 state.clip        = w->ClipAmmo(FIRE_PRIMARY);

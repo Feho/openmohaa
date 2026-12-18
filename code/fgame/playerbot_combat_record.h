@@ -66,6 +66,7 @@ namespace BotCapture
         float    pitch = 0, yaw = 0, lean = 0, health = 0;
         int      weapon = 0, weaponClass = 0, clip = -1, reserve = -1;
         int      forward = 0, right = 0, up = 0, stance = 0;
+        float    expectedSpeed = 0; // Unimpeded standing speed for the requested gait.
         bool     grounded = false, reloading = false;
         uint32_t buttons = 0, pressed = 0, released = 0;
     };

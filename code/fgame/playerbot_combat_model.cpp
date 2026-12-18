@@ -73,6 +73,24 @@ namespace BotLearn
                 continue;
             }
             session.weight += weight;
+            if (obs.pace != Pace::Generic) {
+                const size_t context = obs.key.phase == Phase::Investigate;
+                auto&        samples = session.paceSamples[context];
+                if (samples < 64) {
+                    auto& stats = candidate.pace[context];
+                    if (!samples++) {
+                        ++stats.sessions;
+                    }
+                    if (obs.pace == Pace::Walk) {
+                        stats.walk += weight;
+                        stats.recentWalk += weight;
+                    } else {
+                        stats.run += weight;
+                        stats.recentRun += weight;
+                    }
+                    ++accepted;
+                }
+            }
             for (size_t i = 0; i < obs.traits.size(); ++i) {
                 session.traits[i] += (obs.traits[i] - session.traits[i]) * weight / session.weight;
             }
@@ -194,6 +212,10 @@ namespace BotLearn
     {
         elapsed += ms;
         float factor = std::exp2(-double(ms) / 86400000.);
+        for (auto& p : pace) {
+            p.recentWalk *= factor;
+            p.recentRun *= factor;
+        }
         for (auto& [key, b] : buckets) {
             for (auto& count : b.recent) {
                 count *= factor;

@@ -373,6 +373,7 @@ extern cvar_t *g_bot_autorecord_max;
 
 // Added in OPM
 //  Bot profile system: force all new bots to use a named profile for testing
+extern cvar_t *g_bot_style_seed;
 extern cvar_t *g_bot_profile_override;
 extern cvar_t *g_rankedserver;
 extern cvar_t *g_spectatefollow_firstperson;

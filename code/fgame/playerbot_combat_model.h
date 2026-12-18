@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot_combat_clips.h"
 #include "playerbot_places.h"
+#include "playerbot_pace.h"
 #include <map>
 #include <optional>
 #include <tuple>
@@ -75,6 +76,7 @@ namespace BotLearn
         bool   versusBot;
         Traits traits;
         size_t record = 0, focus = 0;
+        Pace   pace = Pace::Generic;
     };
 
     std::vector<Observation> ExtractEpisodes(const BotCapture::Window& window);
@@ -101,6 +103,7 @@ namespace BotLearn
         std::vector<Cluster>  styles;
         Library               gestures;
         Places                places;
+        std::array<PaceStats, 2> pace {}; // patrol, investigation
 
         void                  Decay(uint64_t ms);
         Estimate              Query(Key key) const;
@@ -119,6 +122,7 @@ namespace BotLearn
 
         struct Session {
             PlaceSession places;
+            std::array<unsigned, 2> paceSamples {};
             std::map<Key, Pending> pending;
             Traits                 traits {};
             float                  weight = 0;

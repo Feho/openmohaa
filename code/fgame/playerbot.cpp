@@ -424,6 +424,7 @@ void BotController::ApplyButtonAction(int buttonMask, BotButtonAction action)
 
 BotMoveClearReason BotController::RefreshPerceptionState(void)
 {
+    m_attention.Advance(level.inttime);
     if (m_reaction.damageAt >= 0 && level.inttime >= m_reaction.damageAt) {
         if (!m_enemy.visible) {
             m_reaction.lookPos         = m_reaction.damagePos;
@@ -746,11 +747,12 @@ bool BotController::AdvancePassiveSpotAwareness(Sentient *sent, float rate)
     return m_combat.spotAwareness >= m_profile.spotAwarenessThreshold;
 }
 
-int BotController::CombatReactionDelay()
+int BotController::CombatReactionDelay(bool surprise, bool competing)
 {
     const int minimum = Q_max(0, int(m_profile.reactionMinDelay * 1000));
     const int random  = Q_max(0, int(m_profile.reactionRandomDelay * 1000));
-    return minimum + (random ? int(BotRandom(float(random))) : 0);
+    return minimum + (random ? int(BotRandom(float(random))) : 0)
+         + m_attention.Hesitation(level.inttime, surprise, competing);
 }
 
 // Added in OPM
@@ -818,9 +820,14 @@ BotMoveClearReason BotController::RefreshAttackState(void)
         visibility = GetEnemyVisibility(current, m_profile.spotPeripheralFov, maxDistance);
     }
 
+    const bool distracted = m_curious.time > now || m_reaction.lookUntil > now || m_grenade.avoidTime > now;
+    auto       surprised  = [&](Sentient *seen)
+    {
+        return distracted || GetHorizontalViewOffset(seen->centroid) > m_profile.spotLikelyFov * .5f;
+    };
     if (visibility != BotEnemyVisibility::None && !m_enemy.visible
         && !BotLearn::Reaction::Recognized(now, m_combat.lastSeenTime)) {
-        m_combat.reaction.Begin(now, CombatReactionDelay());
+        m_combat.reaction.Begin(now, CombatReactionDelay(surprised(current), false));
     }
 
     // Recheck the focus every frame. Stagger scans for a nearer competing threat.
@@ -860,9 +867,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
             if (sent->velocity.lengthXYSquared() > Square(120)) {
                 score *= 1.2f;
             }
-            if (best) {
-                score *= .65f;
-            }
+            score *= m_attention.SpotScale(best || distracted, m_style.concentration);
             const bool better = score > rate || (score == rate && distance < nearest);
             if (instant != immediate ? instant : better) {
                 nearest       = distance;
@@ -885,14 +890,18 @@ BotMoveClearReason BotController::RefreshAttackState(void)
             const bool switching = best || pending.target;
             if (!switching
                 || pending.Ready(
-                    candidate, noticed, now, [this] { return CombatReactionDelay(); }, m_combat.reaction
+                    candidate,
+                    noticed,
+                    now,
+                    [&] { return CombatReactionDelay(surprised(candidate), true); },
+                    m_combat.reaction
                 )) {
                 if (!switching
                     && (candidate != current || !BotLearn::Reaction::Recognized(now, m_combat.lastSeenTime))) {
                     if (candidate == m_reaction.damageSource && now - m_reaction.damageTime < 1000) {
                         m_combat.reaction = m_reaction.damageReaction;
                     } else {
-                        m_combat.reaction.Begin(noticed, CombatReactionDelay());
+                        m_combat.reaction.Begin(noticed, CombatReactionDelay(surprised(candidate), false));
                     }
                 }
                 best       = candidate;
@@ -913,10 +922,11 @@ BotMoveClearReason BotController::RefreshAttackState(void)
             m_combat.lastBurstTime = m_combat.continuousFireTime = 0;
             if (g_bot_debug_reaction->integer) {
                 gi.Printf(
-                    "BOT %d focus %d, reaction remaining %d ms\n",
+                    "BOT %d focus %d, reaction remaining %d ms stress %.2f\n",
                     controlledEnt->entnum,
                     best->entnum,
-                    Q_max(0, m_combat.reaction.fireAt - now)
+                    Q_max(0, m_combat.reaction.fireAt - now),
+                    m_attention.stress
                 );
             }
         }
@@ -1250,8 +1260,11 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
     } else if (previous == Action::None) {
         const bool hit    = m_reaction.damageTime >= 0 && m_reaction.damageAt < 0 && now - m_reaction.damageTime < 1000;
         const bool window = m_enemy.headOnly || m_enemy.lastAim.z > controlledEnt->EyePosition().z + 96;
+        const bool pressured =
+            hit || m_combat.motion.ExhaustedPeeks() || m_attention.stress > .95f - .3f * m_style.caution;
+        const int bias = m_style.initiative < .33f ? 2 : m_style.initiative > .67f ? -2 : 0;
         search.Begin(
-            now, (m_enemy.lastPos - origin).length(), window, hit || m_combat.motion.ExhaustedPeeks(), BotRandomInt(10)
+            now, (m_enemy.lastPos - origin).length(), window, pressured, Q_clamp_int(BotRandomInt(10) + bias, 0, 9)
         );
     } else {
         search.Advance(now, age, (m_combat.searchGoal - origin).length(), movement.IsMoving());
@@ -1334,7 +1347,7 @@ bool BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
         return true;
     }
 
-    const int lag     = Q_clamp_int(int(m_profile.reactionMinDelay * 400), 50, 150);
+    const int         lag = Q_clamp_int(int(m_profile.reactionMinDelay * 400), 50, 150) + m_attention.TrackingLag(now);
     BotCapture::Point point {target.x, target.y, target.z};
     if (m_enemy.visible) {
         point = m_combat.aim.Observe(now, point, m_enemy.headOnly, lag);
@@ -3269,10 +3282,40 @@ BotResolvedCommand BotController::ResolveIntents(
         BotSetMoveClearReason(resolved.moveClearReason, m_reaction.moveClearReason);
     }
 
-    if (travel.id && resolved.moveType == BotMoveRequestType::None
-        && resolved.moveClearReason == BotMoveClearReason::None && !resolved.updatedLastFireTime
-        && m_reaction.lookUntil <= level.inttime && hazard.mode == BotHazardMode::None
-        && (idleOnly || combat.mode == BotEngagementMode::Curious)) {
+    const bool investigating = combat.mode == BotEngagementMode::Curious;
+    const bool ordinaryPath  = resolved.moveType == BotMoveRequestType::None
+                           && resolved.moveClearReason == BotMoveClearReason::None && !resolved.updatedLastFireTime
+                           && m_reaction.lookUntil <= level.inttime && hazard.mode == BotHazardMode::None
+                           && (idleOnly || investigating);
+    if (ordinaryPath && movement.IsMoving() && !tactical.sequence.direct && !tactical.lockPosition
+        && !IsScriptControlled() && !m_scriptControl.reloadRequested && !controlledEnt->GetLadder() && !m_idle.pausing
+        && !resolved.upmove && (!investigating || (m_curious.phase == BotCuriousPhase::Run && combat.run))
+        && controlledEnt->maxs.z > CROUCH_RUN_MAXS_Z && controlledEnt->groundentity) {
+        if (m_pace.Due(level.inttime, investigating)) {
+            const auto& stats = BotLearn::Active().pace[investigating];
+            const float gate  = stats.sessions ? BotRandom(1.f) : 1.f;
+            const float draw  = stats.sessions ? BotRandom(1.f) : 0.f;
+            m_pace.Choose(level.inttime, investigating, stats, m_style.caution, gate, draw);
+            if (g_bot_debug_reaction->integer >= 2 && stats.sessions) {
+                gi.Printf(
+                    "BOT %d pace %d investigating %d confidence %.2f\n",
+                    controlledEnt->entnum,
+                    int(m_pace.value),
+                    int(investigating),
+                    stats.Confidence()
+                );
+            }
+        }
+        resolved.pace = m_pace.value;
+    } else {
+        m_pace = {};
+    }
+
+    // Keep path execution when a gesture would contradict a sustained pace.
+    if (travel.id && ordinaryPath
+        && (resolved.pace == BotLearn::Pace::Generic
+            || (!travel.step.stance && bool(travel.step.held & BUTTON_RUN) == (resolved.pace == BotLearn::Pace::Run))
+        )) {
         resolved.travel = travel;
     } else if (travel.id || m_travel.Active()) {
         m_travel.Interrupt();
@@ -3524,6 +3567,13 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
 
     if (!command.sequence.direct) {
         const bool  ordinary = !command.motion.id && movement.MoveThink(m_botCmd);
+        if (!ordinary) {
+            m_pace = {};
+        } else if (command.pace == BotLearn::Pace::Walk) {
+            m_botCmd.buttons &= ~BUTTON_RUN;
+        } else if (command.pace == BotLearn::Pace::Run) {
+            m_botCmd.buttons |= BUTTON_RUN;
+        }
         const auto& travel   = command.travel;
         if (travel.id && !ordinary) {
             m_travel.Interrupt();
@@ -3541,7 +3591,7 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
             if (clear && clear({}, step, false)) {
                 m_botCmd.buttons &= ~(BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT | BUTTON_RUN);
                 m_botCmd.buttons |= step.held & (BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT);
-                if (command.run && (step.held & BUTTON_RUN)) {
+                if (command.pace == BotLearn::Pace::Run || (command.run && (step.held & BUTTON_RUN))) {
                     m_botCmd.buttons |= BUTTON_RUN;
                 }
                 if (step.stance && controlledEnt->maxs.z > CROUCH_RUN_MAXS_Z) {
@@ -3560,6 +3610,16 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
             } else {
                 m_travel.Interrupt();
             }
+        }
+        if (ordinary && g_bot_debug_reaction->integer >= 3 && (m_botCmd.forwardmove || m_botCmd.rightmove)) {
+            gi.Printf(
+                "BOT %d gait time %d pace %d run %d speed %.1f\n",
+                controlledEnt->entnum,
+                level.inttime,
+                int(command.pace),
+                int(bool(m_botCmd.buttons & BUTTON_RUN)),
+                controlledEnt->velocity.lengthXY()
+            );
         }
         if (command.motion.id) {
             // Turning changes the lean hull even if the displacement stays fixed.
@@ -3624,6 +3684,12 @@ void BotController::UpdateBotStates(void)
 {
     m_botCmd.serverTime = level.svsTime;
 
+    if (g_bot_manualmove->integer || IsScriptControlled() || m_sequence.IsActive() || controlledEnt->IsDead()
+        || controlledEnt->IsSpectator() || controlledEnt->GetTeam() == TEAM_NONE
+        || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
+        m_attention = {};
+        m_pace      = {};
+    }
     if (g_bot_manualmove->integer) {
         m_combat.search = {};
         m_combat.motion.Interrupt();
@@ -4551,6 +4617,8 @@ void BotController::UseWeaponWithAmmo()
 
 void BotController::Spawned(void)
 {
+    m_attention = {};
+    m_pace      = {};
     m_travel = {};
     m_patrol = {};
     m_debugWaypoint.reset();
@@ -4581,7 +4649,17 @@ void BotController::Spawned(void)
     //  Assign a personality profile at first spawn and keep it across deaths.
     //  Profile drives per-bot aim tuning, combat timing, and weapon preference.
     if (m_bFirstSpawn) {
-        m_profile = botProfileManager.PickProfile(g_bot_profile_override->string);
+        m_style   = BotLearn::Personality::Build(controlledEnt->client->pers.netname, g_bot_style_seed->integer);
+        m_profile = botProfileManager.PickProfile(g_bot_profile_override->string, m_style.profile);
+        if (g_bot_debug_reaction->integer) {
+            gi.Printf(
+                "BOT %d style initiative %.3f caution %.3f concentration %.3f\n",
+                controlledEnt->entnum,
+                m_style.initiative,
+                m_style.caution,
+                m_style.concentration
+            );
+        }
         rotation.SetAimParameters(
             m_profile.turnSpeed, m_profile.aimNoise, m_profile.aimOvershoot, m_profile.aimSettleSpeed
         );
@@ -4612,6 +4690,8 @@ void BotController::Think()
 
 void BotController::Killed(const Event& ev)
 {
+    m_attention = {};
+    m_pace      = {};
     m_travel.Interrupt();
     m_combat.search = {};
     Entity *attacker;
@@ -4694,6 +4774,7 @@ void BotController::Damaged(const Event& ev)
         StopSequence("damaged");
     }
 
+    m_attention.Stimulus(level.inttime, .25f);
     if (sentAttacker) {
         if (sentAttacker == m_reaction.damageSource && level.inttime - m_reaction.damageTime < 750) {
             return;
@@ -4707,7 +4788,9 @@ void BotController::Damaged(const Event& ev)
         m_reaction.damagePos    = controlledEnt->EyePosition() - direction * 512.f;
         m_reaction.damageSource = sentAttacker;
         m_reaction.damageTime   = level.inttime;
-        m_reaction.damageReaction.Begin(level.inttime, CombatReactionDelay());
+        m_reaction.damageReaction.Begin(
+            level.inttime, CombatReactionDelay(!m_enemy.visible, m_enemy.visible && sentAttacker != m_enemy.enemy)
+        );
         m_reaction.damageAt = m_reaction.damageReaction.turnAt;
     } else if (attacker->origin != vec_zero && !IsInvestigatingNear(attacker->origin, BOT_SOUND_SAME_DIST)) {
         // Non-sentient attacker (e.g., explosion, trap) - go curious toward the position.

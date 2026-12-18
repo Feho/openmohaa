@@ -1,5 +1,6 @@
 // playerbot_profile.cpp: Bot personality profile loading and selection.
 
+#include <algorithm>
 #include "g_local.h"
 #include "gamecvars.h"
 #include "playerbot_profile.h"
@@ -194,6 +195,7 @@ void BotProfileManager::LoadProfiles(const char *directory)
         return;
     }
 
+    std::sort(files, files + numFiles, [](const char *a, const char *b) { return strcmp(a, b) < 0; });
     for (int i = 0; i < numFiles; i++) {
         char filepath[MAX_QPATH];
         Com_sprintf(filepath, sizeof(filepath), "%s/%s", directory, files[i]);
@@ -221,7 +223,7 @@ const BotProfile *BotProfileManager::FindByName(const char *name) const
     return nullptr;
 }
 
-const BotProfile& BotProfileManager::PickProfile(const char *overrideName) const
+const BotProfile& BotProfileManager::PickProfile(const char *overrideName, float draw) const
 {
     if (m_profiles.NumObjects() == 0) {
         return m_default;
@@ -246,7 +248,7 @@ const BotProfile& BotProfileManager::PickProfile(const char *overrideName) const
         return m_profiles.ObjectAt(1);
     }
 
-    float pick = G_Random(totalWeight);
+    float pick        = draw * totalWeight;
     float accumulated = 0.0f;
 
     for (int i = 1; i <= m_profiles.NumObjects(); i++) {

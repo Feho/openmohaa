@@ -142,10 +142,16 @@ Global constructors in fgame run before `G_InitCvars()` registers cvars. Any cla
 Each bot is assigned a `BotProfile` at first spawn (`m_bFirstSpawn`) and retains it for its lifetime. Profiles are loaded by `BotProfileManager::LoadProfiles("bots/profiles")` called from `BotManager::Init()`.
 
 - Profile files live in `main/bots/profiles/*.cfg` — flat `key value` format, `//` and `#` comments
-- `BotProfileManager::PickProfile()` does weighted random selection; `g_bot_profile_override` forces a named profile for testing
+- `BotProfileManager::PickProfile()` uses a stable weighted draw in sorted profile filename order; `g_bot_profile_override` forces a named profile for testing
 - The default profile (used when no files exist) is populated from live `g_bot_*` cvar values inside `LoadProfiles()`, preserving any server-operator tuning
 - Profile fields cover: aim tuning (fed into `BotRotation` via `SetAimParameters()`), combat timing, weapon preference, crouch chance, and aim spread
 - Weapon preference falls back to `"auto"` if the preferred category is banned — see Weapon Selection API above
+
+## Attention and pace
+
+- Build `Personality` from the bot name and `g_bot_style_seed` once at first spawn. Keep these draws independent of difficulty, model publication, slot changes and the per-life random stream. Never use a human identity.
+- Advance `Attention` in perception. Sample hesitation once inside the existing reaction clock after visibility or damage evidence. Preserve recognition grace, delayed sightings and cached contact limits. Stress and pace choices clear on takeover and life boundaries.
+- `playerbot_pace.h` checks intended gait against horizontal velocity and expected unimpeded speed. Use `ps.walking` only for ground contact. Store capped aggregate weights in optional model section 5. Resolve pace on ordinary paths and discard incompatible gestures. Apply the run button only when `MoveThink` permits refinement. Preserve listening, quiet approach and higher priority commands.
 
 ## Editing Guidance
 

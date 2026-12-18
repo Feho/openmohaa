@@ -25,6 +25,12 @@ This sets how long the game should wait before spawning bots after loading a new
 
 There is no skill system yet, however some settings can be modified to alter bot difficulty:
 
+### `g_bot_style_seed`
+
+The default is `1`. The server uses this integer and the bot's name at first spawn to select a weighted profile and stable traits. Keep names, profile files and seed unchanged to repeat the selection across restarts. Bots with identical names share the same draws. Set `g_bot_profile_override` to force a profile. Its reaction and aim settings can change independently of the bot's initiative, caution and concentration.
+
+During play a competing threat or unexpected sighting can delay a reaction. Injury also raises stress. Stressed bots track with more delay and may relocate after losing sight. Stress fades over about eight seconds from its maximum and clears on respawn.
+
 ### `g_bot_attack_burst_min_time`
 
 - **Default**: 0.1
@@ -204,6 +210,10 @@ The recorder keeps two seconds of recent history per human. Contact, an attack, 
 
 **Modes 1–3 persist aggregates and short human gestures by default.** The server stores conditional action counts, recent weights, evidence quality, bot-opponent weight, session counts and supported style averages. It does not write connection keys, raw combat timelines or individual style vectors. A style needs three contributing sessions. Reconnecting can count as a new session. Bots can use a compatible published model for aim, trigger timing and combat movement even when capture is off or frozen.
 
+**Walking and running** are learned separately for ordinary travel and movement after hearing an enemy. The server checks movement input, the run button and actual speed against the expected speed with the equipped weapon. It excludes stationary, blocked, airborne, crouched, ladder, zoomed and forced slow movement. Each connection contributes up to 64 qualifying samples per context. A single session contributes at most about 23% confidence, even after half an hour. Older snapshots start with no pace samples.
+
+To teach pace, enable `g_bot_autorecord 3` before playing. After disconnect, run `botlearn save`, `botlearn validate` and `botlearn stats` at the server console. Check the walk share and confidence for each context. Bots can keep a choice for 2.4 seconds on an ordinary path. Combat, hazards, script orders, manual playback, stopping to listen and the quiet final approach take priority. With little evidence bots often use their usual movement.
+
 Bots choose their own patrol destinations. Human visits and approaches can influence a nearby waypoint when the map name and geometry match. Bots verify clearance and reachability before using it. On unfamiliar maps, compatible short movement and gaze gestures can still transfer. Bots keep their usual navigation when evidence is sparse or a route is blocked. After a fight they plan from their current position.
 
 `botlearn status` reports the number of spatial cells across all maps in the active model. The limit is 768. Snapshots created before spatial learning start with zero cells. Set `g_bot_debug_reaction 2` briefly to log active travel weapon variants, travel steps and waypoint decisions. The waypoint lines show eligible and rejected candidates, the starting position, the issued destination and arrival within 48 units. A fallback means ordinary patrol chose the route. Set `g_bot_run_gaze 0` to disable learned running gaze. The old `botseq patrol`, `g_bot_patrol_take_*` and `g_bot_take_mark_margin` controls have been retired.
@@ -216,7 +226,7 @@ At `g_bot_debug_reaction 2`, search lines give the chosen action, side, whether 
 
 A learned reload or weapon change is a request. The game checks weapon state, ammunition and inventory. The recording identifies the starting gun, so a bot chooses an available alternative when switching. Unsupported weapons and missing movement examples keep the usual controller behavior.
 
-Use `g_bot_debug_reaction 1` for focus changes and remaining reaction time. Level `2` also prints the gesture ID, target slot and angular correction on each learned aim frame. Motion lines show the gesture ID, forward and lateral displacement in the target frame and the equipment action number (0 for none, 10 for reload, 11 for switch). Return it to `0` after testing to limit console output.
+Use `g_bot_debug_reaction 1` for bot traits, focus changes, remaining reaction time and stress. Level `2` logs pace choices when evidence exists. Pace 0 uses ordinary behavior, 1 walks and 2 runs. Level `3` adds per-frame run input and observed horizontal speed on moving path frames. Level `2` also prints the gesture ID, target slot and angular correction on each learned aim frame. Motion lines show the gesture ID, forward and lateral displacement in the target frame and the equipment action number (0 for none, 10 for reload, 11 for switch). Return it to `0` after testing to limit console output.
 
 Each gesture retains 100–2,000 ms of local movement, relative view angles, lean, stance, jump, ground and reload state, held buttons and button changes. Entry context includes the action, previous action, phase, weapon, health, available clip count, visible target range and bearing when known, evidence quality and bot-opponent flag. These movement patterns may be identifying. The server keeps up to four gestures per connection per detailed context, 64 per action, phase and weapon family, and 2,048 or 480 KiB of gesture records per model, whichever fills first. It rotates examples from the largest groups. Snapshot validation, rollback, export and import cover the gestures and aggregates together. Older aggregate-only snapshots load with an empty library.
 
@@ -227,7 +237,7 @@ Run these commands at the **server console**. Client commands cannot administer 
 | Command | Effect |
 | --- | --- |
 | `botlearn status` | Show generation, rules key, collection state, bucket count, gesture count and payload bytes, snapshot bytes, accepted and skipped updates and write failures. |
-| `botlearn stats [weapon ID]` | Report weighted bucket entries, bot-opponent weight and mean effective support and confidence. One action can update multiple buckets. Use the numeric weapon ID from the event trace. |
+| `botlearn stats [weapon ID]` | Report weighted bucket entries, bot-opponent weight and mean effective support and confidence. Without a weapon filter, also show weighted walking and running counts, sessions, walk share and confidence. One action can update multiple buckets. Use the numeric weapon ID from the event trace. |
 | `botlearn profiles` | List supported aggregate styles. |
 | `botlearn freeze`, `botlearn resume` | Persist the collection policy across restarts. Freezing discards open windows and suspends automatic recording and publication. Resume starts fresh windows under the current capture mode. Manual takes remain available. |
 | `botlearn save`, `botlearn validate` | Merge a batch now or verify the active generation. |

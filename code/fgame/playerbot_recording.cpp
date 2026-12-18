@@ -61,7 +61,7 @@ namespace BotRecording
         file.Put(total, 8);
         file.Put(0, 4);
         for (const auto& section : sections) {
-            file.Section(section.type, section.count, section.payload);
+            file.Section(section.type, section.count, section.payload, section.optional);
         }
         Writer crc;
         crc.Put(Checksum(file.bytes), 4);

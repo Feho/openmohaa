@@ -179,6 +179,9 @@ namespace BotLearn
                      size_t(&r - window.records.data()),
                      focused ? size_t(contact - window.records.data()) + 1 : 0}
                 );
+                if (!combat && r.kind == Kind::Sample && (phase == Phase::Travel || phase == Phase::Investigate)) {
+                    result.back().pace = ObservedPace(s);
+                }
             };
             if (visible) {
                 emit(Phase::Exposure);

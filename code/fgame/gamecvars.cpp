@@ -321,6 +321,7 @@ cvar_t *g_bot_look_clips;
 cvar_t *g_bot_run_gaze;
 cvar_t *g_bot_autorecord;
 cvar_t *g_bot_autorecord_max;
+cvar_t *g_bot_style_seed;
 cvar_t *g_bot_profile_override;
 
 cvar_t *g_rankedserver;
@@ -773,6 +774,7 @@ void CVAR_Init(void)
     g_bot_autorecord             = gi.Cvar_Get("g_bot_autorecord", "3", 0);
     // Recorded takes kept per map. Past it, a new take replaces the one most like the others.
     g_bot_autorecord_max         = gi.Cvar_Get("g_bot_autorecord_max", "300", 0);
+    g_bot_style_seed             = gi.Cvar_Get("g_bot_style_seed", "1", 0);
     g_bot_profile_override       = gi.Cvar_Get("g_bot_profile_override", "", 0);
 
     g_teambalance = gi.Cvar_Get("g_teambalance", "0", 0);

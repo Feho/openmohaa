@@ -26,6 +26,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_combat_aim.h"
 #include "playerbot_combat_motion.h"
 #include "playerbot_travel.h"
+#include "playerbot_attention.h"
+#include "playerbot_pace.h"
 #include "playerbot_tactics.h"
 #include "player.h"
 #include "navigate.h"
@@ -813,6 +815,7 @@ struct BotTacticalIntent {
 };
 
 struct BotResolvedCommand {
+    BotLearn::Pace          pace = BotLearn::Pace::Generic;
     BotLearn::MotionRequest travel;
     BotLearn::MotionRequest motion;
     bool switchEmpty = false;
@@ -880,6 +883,9 @@ private:
     // Added in OPM
     //  Personality profile assigned at first spawn; kept for the lifetime of the bot.
     BotProfile m_profile;
+    BotLearn::Personality m_style {};
+    BotLearn::Attention   m_attention;
+    BotLearn::PaceChoice  m_pace;
     bool       m_bFirstSpawn;
 
     // Grouped state structs (prevents partial-reset bugs)
@@ -974,7 +980,7 @@ private:
     const char *GetHazardModeName(BotHazardMode mode) const;
     const char *GetMoveClearReasonName(BotMoveClearReason reason) const;
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
-    int         CombatReactionDelay();
+    int         CombatReactionDelay(bool surprise, bool competing);
     bool        FriendlyInLineOfFire() const;
     bool        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(BotTactics::Action action, int side);

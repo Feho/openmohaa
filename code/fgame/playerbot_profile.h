@@ -86,7 +86,7 @@ public:
      * name (case-insensitive). Falls back to weighted random selection.
      * Always returns a valid profile reference.
      */
-    const BotProfile& PickProfile(const char *overrideName = nullptr) const;
+    const BotProfile& PickProfile(const char *overrideName, float draw) const;
 
     const BotProfile& GetDefault() const;
 
