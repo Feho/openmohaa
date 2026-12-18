@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot_combat_clips.h"
+#include "playerbot_places.h"
 #include <map>
 #include <optional>
 #include <tuple>
@@ -99,6 +100,7 @@ namespace BotLearn
         std::map<Key, Bucket> buckets;
         std::vector<Cluster>  styles;
         Library               gestures;
+        Places                places;
 
         void                  Decay(uint64_t ms);
         Estimate              Query(Key key) const;
@@ -116,6 +118,7 @@ namespace BotLearn
         };
 
         struct Session {
+            PlaceSession places;
             std::map<Key, Pending> pending;
             Traits                 traits {};
             float                  weight = 0;

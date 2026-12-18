@@ -21,7 +21,7 @@ namespace BotLearn
 
     std::string Encode(const Model& model)
     {
-        if (model.buckets.size() > MaxBuckets || model.styles.size() > MaxStyles) {
+        if (model.places.size() > MaxPlaces || model.buckets.size() > MaxBuckets || model.styles.size() > MaxStyles) {
             return {};
         }
         Writer meta, rows, manifest;
@@ -56,6 +56,23 @@ namespace BotLearn
                 rows.Float(v);
             }
         }
+        Writer spatial;
+        for (auto& [cell, p] : model.places) {
+            spatial.Put(std::get<0>(cell), 8);
+            for (float v : {p.spot.x, p.spot.y, p.spot.z}) {
+                spatial.Float(v);
+            }
+            for (auto n : {p.visits, p.samples, p.exposed, p.pauses, p.crouched, p.jumps}) {
+                spatial.Put(n, 2);
+            }
+            for (auto n : p.arrivals) {
+                spatial.Put(n, 2);
+            }
+            for (auto n : p.gaze) {
+                spatial.Put(n, 2);
+            }
+        }
+        OutputSection cells {8, uint32_t(model.places.size()), spatial};
         if (model.gestures.Count()) {
             Writer library {model.gestures.Encode(model.rules)};
             if (library.bytes.empty()) {
@@ -67,7 +84,7 @@ namespace BotLearn
                     {1, 1,                              meta    },
                     {6, 1,                              library },
                     {7, uint32_t(model.buckets.size()), rows    },
-                    {9, 1,                              manifest}
+                    cells, {9, 1,                              manifest}
             }
             );
         }
@@ -76,7 +93,7 @@ namespace BotLearn
             {
                 {1, 1,                              meta    },
                 {7, uint32_t(model.buckets.size()), rows    },
-                {9, 1,                              manifest}
+                cells, {9, 1,                              manifest}
         }
         );
     }
@@ -84,7 +101,7 @@ namespace BotLearn
     bool Decode(std::string_view bytes, uint64_t rules, Model& result)
     {
         Sections sections {};
-        if (!rules || !OpenContainer(bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, 1 << 6)
+        if (!rules || !OpenContainer(bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, (1 << 6) | (1 << 8))
             || sections[1].count != 1 || sections[9].count != 1 || sections[7].count > MaxBuckets) {
             return false;
         }
@@ -94,6 +111,35 @@ namespace BotLearn
         }
         Model model;
         if (sections[6].bytes.data() && (sections[6].count != 1 || !model.gestures.Decode(sections[6].bytes, rules))) {
+            return false;
+        }
+        Reader spatial {sections[8].bytes};
+        if (sections[8].count > MaxPlaces) {
+            return false;
+        }
+        for (size_t i = 0; i < sections[8].count; ++i) {
+            auto  map = spatial.Get(8);
+            Place p;
+            p.spot    = {spatial.Float(), spatial.Float(), spatial.Float()};
+            auto cell = Locate(map, p.spot);
+            for (auto n : {&p.visits, &p.samples, &p.exposed, &p.pauses, &p.crouched, &p.jumps}) {
+                *n = spatial.Get(2);
+            }
+            for (auto& n : p.arrivals) {
+                n = spatial.Get(2);
+            }
+            for (auto& n : p.gaze) {
+                n = spatial.Get(2);
+            }
+            if (!cell || !spatial.ok || !p.samples || p.visits > p.samples || p.exposed > p.samples
+                || p.pauses > p.samples || p.crouched > p.samples || p.jumps > p.samples
+                || std::accumulate(p.arrivals.begin(), p.arrivals.end(), 0) > p.visits
+                || std::accumulate(p.gaze.begin(), p.gaze.end(), 0) != p.samples
+                || !model.places.emplace(*cell, p).second) {
+                return false;
+            }
+        }
+        if (!spatial.Done()) {
             return false;
         }
         model.rules      = rules;

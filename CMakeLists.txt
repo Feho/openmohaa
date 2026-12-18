@@ -95,6 +95,7 @@ if(BUILD_TESTING)
     target_include_directories(test_bot_observation PRIVATE code/fgame)
     add_test(NAME bot_observation COMMAND test_bot_observation)
     set(bot_learning_sources
+        code/fgame/playerbot_places.cpp
         code/fgame/playerbot_combat_analysis.cpp code/fgame/playerbot_combat_model.cpp code/fgame/playerbot_combat_clips.cpp
         code/fgame/playerbot_learning_store.cpp code/fgame/playerbot_recording.cpp)
     add_executable(test_bot_learning tests/bot_recording/learning.cpp ${bot_learning_sources})
@@ -109,5 +110,8 @@ if(BUILD_TESTING)
     add_executable(test_bot_motion tests/bot_recording/motion.cpp code/fgame/playerbot_combat_motion.cpp ${bot_learning_sources})
     target_include_directories(test_bot_motion PRIVATE code/fgame)
     add_test(NAME bot_motion COMMAND test_bot_motion)
-    add_custom_target(bot_tests DEPENDS test_bot_recording test_bot_observation test_bot_learning test_bot_clips test_bot_aim test_bot_motion)
+    add_executable(test_bot_travel tests/bot_recording/travel.cpp code/fgame/playerbot_travel.cpp ${bot_learning_sources})
+    target_include_directories(test_bot_travel PRIVATE code/fgame)
+    add_test(NAME bot_travel COMMAND test_bot_travel)
+    add_custom_target(bot_tests DEPENDS test_bot_recording test_bot_observation test_bot_learning test_bot_clips test_bot_aim test_bot_motion test_bot_travel)
 endif()

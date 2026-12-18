@@ -367,13 +367,9 @@ extern cvar_t *g_bot_look_clips;
 extern cvar_t *g_bot_run_gaze;
 
 // Added in OPM
-//  Recorded takes played by idle bots on patrol: how often, and how far the start may be
-extern cvar_t *g_bot_patrol_take_chance;
-extern cvar_t *g_bot_patrol_take_resume;
+//  Automatic recording and replay settings
 extern cvar_t *g_bot_autorecord;
 extern cvar_t *g_bot_autorecord_max;
-extern cvar_t *g_bot_take_mark_margin;
-extern cvar_t *g_bot_patrol_take_distance;
 
 // Added in OPM
 //  Bot profile system: force all new bots to use a named profile for testing

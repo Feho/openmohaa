@@ -25,13 +25,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "playerbot_combat_aim.h"
 #include "playerbot_combat_motion.h"
+#include "playerbot_travel.h"
 #include "player.h"
 #include "navigate.h"
 #include "navigation_path.h"
 #include "playerbot_beliefs.h"
 #include "playerbot_profile.h"
 #include "playerbot_sequence.h"
-#include "playerbot_patrol_takes.h"
 #include "playerbot_look_clips.h"
 #include "playerbot_tactical_memory.h"
 
@@ -150,7 +150,7 @@ public:
 
     void SetControlledEntity(Player *newEntity);
 
-    void MoveThink(usercmd_t& botcmd);
+    bool MoveThink(usercmd_t& botcmd);
     void ApplyMotion(usercmd_t& cmd, const BotLearn::MotionRequest& request, float view);
 
     bool AvoidPath(
@@ -685,26 +685,6 @@ struct BotStanceState {
     }
 };
 
-// Added in OPM
-//  Recorded takes that an idle bot plays on its own while patrolling
-struct BotPatrolTakeState {
-    bool playing        = false; // The current sequence is a patrol take, claimed in BotPatrolTakes
-    int  nextChoiceTime = 0;     // Next time a new patrol destination may be a take
-    // Added in OPM
-    //  The take being played, and where it was left when a fight interrupted it. It stays claimed until the
-    //  bot rejoins it or gives up.
-    std::shared_ptr<const BotSequence> take;
-    bool                               resumePending = false;
-    float                              resumeCursor  = 0.0f; // Milliseconds into the take
-    int                                resumeUntil   = 0;
-    int                                nextResumeTry = 0;
-
-    void reset()
-    {
-        *this = BotPatrolTakeState();
-    }
-};
-
 struct BotPerceptionSnapshot {
     bool  attackActive;
     bool  curiousActive;
@@ -832,6 +812,7 @@ struct BotTacticalIntent {
 };
 
 struct BotResolvedCommand {
+    BotLearn::MotionRequest travel;
     BotLearn::MotionRequest motion;
     bool switchEmpty = false;
     BotEngagementMode  engagementMode;
@@ -913,7 +894,10 @@ private:
 
     BotSequencePlayback m_sequence;
     BotSequenceRecovery m_sequenceRecovery;
-    BotPatrolTakeState  m_patrolTake;
+    BotLearn::Patrol m_patrol;
+    BotLearn::Travel m_travel;
+    BotLearn::MotionRequest AdvanceTravel(bool investigate);
+    std::optional<Vector> PatrolWaypoint(const Vector& belief);
     BotStanceState      m_stance;
 
     // Input
@@ -974,6 +958,7 @@ private:
         const BotCombatIntent& combat,
         const BotHazardIntent& hazard,
         const BotTacticalIntent& tactical,
+        const BotLearn::MotionRequest& travel,
         BotMoveClearReason perceptionClearReason,
         BotMoveClearReason transitionClearReason
     );
@@ -1011,11 +996,7 @@ private:
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);
     BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
-    void        EndSequence(BotSequenceResult result, const char *reason, bool interrupted);
-    bool        TryStartPatrolTake(const Vector& beliefPos);
-    void                          InterruptPatrolTake(const char *reason);
-    bool                          TryResumePatrolTake();
-    void                          AbandonPatrolTakeResume(const char *reason);
+    void        EndSequence(BotSequenceResult result, const char *reason);
     void        RestoreStance(void);
     float       BotRandom(void);
     float       BotRandom(float n);
@@ -1087,8 +1068,7 @@ public:
         std::shared_ptr<const BotSequence> sequence,
         bool                               live,
         const BotSequenceCaller&           caller,
-        str&                               error,
-        size_t                             startIndex = 0
+        str&                               error
     );
     void StopSequence(const char *reason);
     bool IsPlayingSequence(void) const;
@@ -1146,7 +1126,6 @@ public:
     BotControllerManager& getControllerManager();
     BotTacticalMemory&    GetTacticalMemory();
     BotSequenceManager&   GetSequenceManager();
-    BotPatrolTakes&       GetPatrolTakes();
     BotLookClips&         GetLookClips();
 
     void Init();
@@ -1158,7 +1137,6 @@ private:
     BotControllerManager botControllerManager;
     BotTacticalMemory    m_tacticalMemory;
     BotSequenceManager   m_sequenceManager;
-    BotPatrolTakes       m_patrolTakes;
     BotLookClips         m_lookClips;
     int                  m_nextTacticalRevalidateTime;
 };

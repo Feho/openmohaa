@@ -63,6 +63,9 @@ namespace BotLearn
             return;
         }
         auto& session = sessions[window.session.key];
+        if (session.weight < 4096 && session.places.Observe(window, candidate.places)) {
+            ++accepted;
+        }
         for (auto obs : ExtractEpisodes(window)) {
             const float weight = obs.quality * (obs.versusBot ? .5f : 1.f);
             if (session.weight + weight > 4096 || weight <= 0) {

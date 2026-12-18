@@ -205,6 +205,10 @@ int main()
     for (unsigned i = 1; m.buckets.size() < MaxBuckets; ++i) {
         m.buckets[Key {i}] = bucket;
     }
+    for (unsigned i = 1; i <= MaxPlaces; ++i) {
+        auto& p = m.places[*Locate(i, {})];
+        p.visits = p.samples = p.gaze[0] = 1;
+    }
     encoded = Encode(m);
     CHECK(!encoded.empty() && Decode(encoded, 42, restored) && Encode(restored) == encoded);
     std::cout << lib.Count() << " gestures, " << lib.Bytes() << " payload, " << encoded.size() << " snapshot bytes\n";

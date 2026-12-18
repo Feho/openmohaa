@@ -163,7 +163,8 @@ Records how a player moves (walking, crouching, jumping, leaning, looking around
 - `botseq events on|off` toggles a server-console trace of events in closed windows. It starts off. Server logs can retain these details. Turn it off after diagnostics.
 - `botseq capture` reports aggregate observation counts, queued windows, evictions and overflows to the server console only. Counters reset when automatic collection stops or the map unloads.
 - `botseq list`: Shows each take’s duration, team, starting weapon, human or bot source and manual or automatic capture mode.
-- `botseq play <name|last> [bot] [live]`: A bot walks to the start point, then plays the take. Without a bot name or client number, the nearest one is used. The bot ignores enemies, unless `live` is given: it then stops playing when it sees an enemy, gets hurt or is near a grenade.
+- `botseq play <name|last> [bot] [live]`: A bot walks to the start point, then plays the take. Without a bot name or client number, the nearest one is used. The bot ignores enemies, unless `live` is given: it then stops playing when it sees an enemy, gets hurt, hears a relevant nearby sound or is near a grenade. Script control interrupts either playback mode.
+- `botseq lookclips [reset]` reports stationary look clips and bot look-around measurements. The optional reset clears bot measurements.
 - `botseq stop [bot]`: Stops the playback.
 
 To record with a single key:
@@ -182,7 +183,7 @@ bind F5 "botseq record"
 - The server writes binary takes to `main/bots/learning/<map>/<name>.bhi` under its home directory. Legacy `.seq` files are ignored and left in place.
 - Takes retain the map, team, starting weapon, frame interval, source and capture mode, timed positions, view angles, movement, stance, ground state, lean, buttons and attack or damage marks. They omit player names and connection identifiers. Trajectories can still identify players.
 - Automatic patrol files last up to 25 seconds. The server discards takes under 8 seconds or 256 horizontal units of travel. At `g_bot_autorecord_max` (default 300 per map, range 1–999), the server favors distinct routes. With one slot it keeps the newest eligible take. Lowering the cap does not delete existing files.
-- Automatic recordings share the rotation pool. Manual takes remain until removed by the operator. Only automatic human recordings supply autonomous patrols and look clips. Use `botseq play` for explicit playback of diagnostic recordings.
+- Automatic recordings share the rotation pool. Manual takes remain until removed by the operator. Only automatic human recordings supply stationary look clips. Bots play whole takes only on request. Use `botseq play` for explicit playback of diagnostic recordings.
 
 ### Automatic observation
 
@@ -202,6 +203,10 @@ The recorder keeps two seconds of recent history per human. Contact, an attack, 
 ### Human learning
 
 **Modes 1–3 persist aggregates and short human gestures by default.** The server stores conditional action counts, recent weights, evidence quality, bot-opponent weight, session counts and supported style averages. It does not write connection keys, raw combat timelines or individual style vectors. A style needs three contributing sessions. Reconnecting can count as a new session. Bots can use a compatible published model for aim, trigger timing and combat movement even when capture is off or frozen.
+
+Bots choose their own patrol destinations. Human visits and approaches can influence a nearby waypoint when the map name and geometry match. Bots verify clearance and reachability before using it. On unfamiliar maps, compatible short movement and gaze gestures can still transfer. Bots keep their usual navigation when evidence is sparse or a route is blocked. After a fight they plan from their current position.
+
+`botlearn status` reports the number of spatial cells across all maps in the active model. The limit is 768. Snapshots created before spatial learning start with zero cells. Set `g_bot_debug_reaction 2` briefly to log accepted travel steps. Set `g_bot_run_gaze 0` to disable learned running gaze. The old `botseq patrol`, `g_bot_patrol_take_*` and `g_bot_take_mark_margin` controls have been retired.
 
 Bots track a delayed sighting and preserve recognition for up to 350 ms of lost visibility. They stop automatic fire on sight loss and keep the last observed aim point for follow-through. A substantially closer visible threat can draw focus after a sampled response delay. With sufficient evidence, a bot can apply a human angular correction during acquisition, exposure or engagement. The controller skips its usual artificial scatter and overshoot during the correction. Weapon spread and firing cadence still apply. Sparse or incompatible data falls back to profile aim. With enough compatible human examples, bots can also strafe, crouch, lean, react to hits and pause between shots. A short move behind cover can lead to a peek and retreat. Bots check the route from their current position and abandon blocked steps. Script orders and grenade avoidance take priority.
 

@@ -76,7 +76,8 @@ void BotMovement::SetWaitingForLadder(FuncLadder *ladder)
     m_pWaitingForLadder = ladder;
 }
 
-void BotMovement::MoveThink(usercmd_t& botcmd)
+// Only ordinary path steps may be refined by a local travel gesture.
+bool BotMovement::MoveThink(usercmd_t& botcmd)
 {
     Vector vAngles;
     Vector vWishDir;
@@ -85,11 +86,11 @@ void BotMovement::MoveThink(usercmd_t& botcmd)
     CheckAttractiveNodes();
 
     if (CheckLadderRespawnFallback(botcmd)) {
-        return;
+        return false;
     }
 
     if (ApplyPlayerYield(botcmd)) {
-        return;
+        return false;
     }
 
     if (!IsMoving() || !m_pPath) {
@@ -98,7 +99,7 @@ void BotMovement::MoveThink(usercmd_t& botcmd)
         //  crouching) may have already set them. Only zero forwardmove since
         //  the movement system owns forward/backward when there's no active path.
         botcmd.forwardmove = 0;
-        return;
+        return false;
     }
 
     if (m_pWaitingForLadder) {
@@ -107,7 +108,7 @@ void BotMovement::MoveThink(usercmd_t& botcmd)
             botcmd.rightmove   = 0;
             botcmd.upmove      = 0;
             m_stuck.reset();
-            return;
+            return false;
         }
 
         m_pWaitingForLadder = nullptr;
@@ -148,7 +149,7 @@ void BotMovement::MoveThink(usercmd_t& botcmd)
         if (MoveDone()) {
             ClearMove(true);
             botcmd.forwardmove = 0;
-            return;
+            return false;
         }
     }
 
@@ -228,12 +229,12 @@ void BotMovement::MoveThink(usercmd_t& botcmd)
         if ((m_vTargetPos - controlledEntity->origin).lengthSquared() <= Square(16)) {
             ClearMove(true);
             botcmd.forwardmove = 0;
-            return;
+            return false;
         }
     } else {
         ClearMove();
         botcmd.forwardmove = 0;
-        return;
+        return false;
     }
 
     // Rotate the dir
@@ -262,6 +263,8 @@ void BotMovement::MoveThink(usercmd_t& botcmd)
     if (!botcmd.upmove && level.inttime < m_collision.crouchUntil) {
         botcmd.upmove = -127;
     }
+    return !botcmd.upmove && !m_jump.active && !m_collision.active && !m_bGaveUp
+        && !controlledEntity->GetLadder() && !m_pPath->IsQuerying();
 }
 
 bool BotMovement::ApplyPlayerYield(usercmd_t& botcmd)
