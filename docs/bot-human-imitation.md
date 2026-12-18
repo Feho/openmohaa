@@ -387,6 +387,12 @@ Each row is a separately buildable, playable change. Integrate in order. Depende
 - [x] On `dm/mohdm4` two one-bot runs imported copies of generation 9 with synthetic all-walk or all-run weights (640 samples, ten sessions each). During seconds 10–40, walk commands occurred on 318 of 344 moving path frames versus 0 of 462. Median observed horizontal speeds were 149 and 176 units/s respectively. The run button changed five and zero times across consecutive 50 ms samples. Routes and interruptions differed. These extreme inputs test the direction of the effect.
 - [ ] Verify sustained gait from fresh human capture and assess appearance with a client. Exercise two controlled threats, surprise during listening, script takeover and return, objective and expansion modes, and 32-bot performance.
 
+### Local visual playtest
+
+Run `just playtest` from the repository root and connect with `connect 127.0.0.1:12214` in the client console. The recipe builds the bot module and dedicated server, then runs the original archives with eight bots on `dm/mohdm4` in team deathmatch without forcing a profile. Use `just playtest dm/mohdm3 3` for three bots on another map. Set `MOHAA_DIR` to the directory containing `main` if the archives are outside `~/MOHAA` and `~/dev`.
+
+Check the startup output for a valid model and collection status. Mode 3 collects human play. Spectating alone adds no movement samples. After disconnecting, enter `botlearn save`, `botlearn validate`, `botlearn stats` and `quit` at the server console. The next launch reuses `.playtest/main/bots/learning/`. A fresh checkout starts empty. Keep the entire private directory backed up before cleaning ignored files. Each launch replaces `.playtest/server.log`, which can contain client information and console input.
+
 ### Implementation and verification workflow
 
 1. Read the current controller guidance and run `just --list`. Keep movement side effects within the existing allowlist. Refresh CMake with `just reconfigure` after adding or removing translation units. Use `just bots` for guarded builds and `just check-bots` for guarded builds, CTest and whitespace checks.

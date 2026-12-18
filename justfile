@@ -249,3 +249,33 @@ server-clean map="dm/mohdm1" gametype="1" port="12204" gamespy_port="12301" +arg
         +set cheats 1 \
         +set developer 1 \
         +map "{{map}}" {{args}}
+
+# Run a local TDM playtest with persistent human learning and original assets.
+playtest map="dm/mohdm4" bots="8" port="12214":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    umask 077
+
+    export SERVER_HOME="{{justfile_directory()}}/.playtest"
+    if [[ -z "${MOHAA_DIR:-}" ]]; then
+        export MOHAA_DIR="{{mohaa_dir}}"
+        if [[ ! -f "$MOHAA_DIR/main/Pak0.pk3" && -f "$HOME/dev/main/Pak0.pk3" ]]; then
+            export MOHAA_DIR="$HOME/dev"
+        fi
+    fi
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+
+    mkdir -p "$SERVER_HOME"
+    exec 9>"$SERVER_HOME/server.lock"
+    flock -n 9 || { echo "A playtest is already using $SERVER_HOME"; exit 1; }
+
+    just bots
+    just server-build
+    echo "Client console: connect 127.0.0.1:{{port}}"
+    echo "Server console: botlearn status | botlearn stats | botlearn save | botlearn validate | quit"
+    just server-clean "{{map}}" 2 "{{port}}" 12311 \
+        +set net_ip 127.0.0.1 +set sv_gamespy 0 \
+        +set sv_maxclients 4 +set sv_maxbots "{{bots}}" +set sv_numbots "{{bots}}" \
+        +set g_bot_autorecord 3 \
+        +set g_bot_debug_reaction 0 +set g_bot_debug_state 0 \
+        +botlearn status +botlearn validate 2>&1 | tee "$SERVER_HOME/server.log"

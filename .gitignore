@@ -51,3 +51,6 @@ out
 /.cmake
 /.leann/indexes/openmohaa
 /.codex
+
+# Local bot assessment, learned models and private server logs
+/.playtest/
