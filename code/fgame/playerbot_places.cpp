@@ -102,9 +102,11 @@ namespace BotLearn
         Point                              from,
         std::optional<Point>               goal,
         const std::function<float(Point)>& penalty,
-        const std::function<bool(Point)>&  reachable
+        const std::function<bool(Point)>&  reachable,
+        float                              maxRise
     )
     {
+        eligible = rejected = 0;
         if (!Locate(map, from) || (goal && !Locate(map, *goal))) {
             return {};
         }
@@ -119,7 +121,7 @@ namespace BotLearn
              ++it) {
             auto& [cell, p] = *it;
             float d         = distance(from, p.spot);
-            if (p.samples < 3 || !p.visits || d < 256 || d > 1280
+            if (p.samples < 3 || !p.visits || d < 256 || d > 1280 || std::abs(p.spot.z - from.z) > maxRise
                 || std::find(recent.begin(), recent.end(), cell) != recent.end()) {
                 continue;
             }
@@ -127,6 +129,7 @@ namespace BotLearn
             if (goal && progress < d * .65f) {
                 continue;
             }
+            ++eligible;
             int   dir        = Sector(p.spot.x - from.x, p.spot.y - from.y);
             float preference = std::min(1.f, .18f * p.visits + .15f * p.arrivals[dir] + .2f * p.pauses / p.samples);
             float score =
@@ -139,10 +142,15 @@ namespace BotLearn
             }
         }
         for (auto& [score, entry] : best) {
-            if (entry && reachable(entry->second.spot)) {
-                recent[cursor++ % recent.size()] = entry->first;
-                return entry->second.spot;
+            if (!entry) {
+                break;
             }
+            if (!reachable(entry->second.spot)) {
+                ++rejected;
+                continue;
+            }
+            recent[cursor++ % recent.size()] = entry->first;
+            return entry->second.spot;
         }
         return {};
     }

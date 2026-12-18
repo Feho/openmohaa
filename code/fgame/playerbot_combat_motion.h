@@ -48,11 +48,16 @@ namespace BotLearn
         float               x = 0, y = 0, basis = 0;
         int                 lastFrame = 0, progressAt = 0;
         float               progressX = 0, progressY = 0;
+        int                 failedPeeks = 0;
         bool                cover = false, burst = false;
         MotionRequest       Fail(int now);
 
     public:
         void Interrupt();
+
+        bool ExhaustedPeeks() const { return failedPeeks >= 2; }
+
+        void ResetPeeks() { failedPeeks = 0; }
 
         bool Active() const { return plan.has_value(); }
 

@@ -168,6 +168,16 @@ static void Cover(bool obstructed)
     if (obstructed) {
         f.blocked = true;
         CHECK(!f.Tick(650).id && !f.motion.Active());
+        CHECK(!f.motion.ExhaustedPeeks());
+        f.blocked = false;
+        f.seed = 1;
+        CHECK(f.Tick(1100).id);
+        f.blocked = true;
+        CHECK(!f.Tick(1150).id && f.motion.ExhaustedPeeks());
+        f.motion.Interrupt();
+        CHECK(f.motion.ExhaustedPeeks());
+        f.motion.ResetPeeks();
+        CHECK(!f.motion.ExhaustedPeeks());
     } else {
         f.frame.x       = -32;
         f.frame.visible = false;

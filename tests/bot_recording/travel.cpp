@@ -70,6 +70,17 @@ int main()
     };
     Point from {-250, 0, 0};
     CHECK(!patrol.Choose(places, map, from, {}, free, [](Point) { return false; }));
+    CHECK(patrol.eligible == 1 && patrol.rejected == 1);
+    Places floors = places;
+    for (int z : {80, 160, 240}) {
+        Place upper = p;
+        upper.visits = 10;
+        upper.spot.z = float(z);
+        floors[*Locate(map, upper.spot)] = upper;
+    }
+    Patrol level;
+    CHECK(level.Choose(floors, map, from, {}, free, ok)->z == 0);
+    CHECK(level.eligible == 1 && level.rejected == 0);
     CHECK(!patrol.Choose(places, map, from, Point {-900, 0, 0}, free, ok));
     CHECK(!patrol.Choose(places, map, from, {}, [](Point) { return 2.f; }, ok));
     CHECK(patrol.Choose(places, map, from, {}, free, ok));

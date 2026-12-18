@@ -113,8 +113,6 @@ static constexpr int   BOT_IDLE_CORNER_PAUSE_ONE_IN  = 3;
 static constexpr int   BOT_IDLE_ARRIVAL_PAUSE_ONE_IN = 2;
 static constexpr int   BOT_IDLE_PAUSE_GAP_MS         = 6000;
 
-// How long a bot keeps fighting toward the last known position of an enemy it lost sight of
-static constexpr int BOT_LOST_SIGHT_KEEP_MS = 2000;
 // Spotting speed for an enemy that only shows its head, relative to a full body
 static constexpr float BOT_HEAD_ONLY_SPOT_SCALE = 0.4f;
 
@@ -911,8 +909,8 @@ BotMoveClearReason BotController::RefreshAttackState(void)
             m_combat.aim.Interrupt();
             m_combat.aimOffset = m_combat.aimOffsetTarget = vec_zero;
             m_combat.aimRaise = m_combat.aimRaiseTarget = 0;
-            m_combat.losRecoverPos                      = vec_zero;
-            m_combat.losRecoverTime = m_combat.lastBurstTime = m_combat.continuousFireTime = 0;
+            m_combat.motion.ResetPeeks();
+            m_combat.lastBurstTime = m_combat.continuousFireTime = 0;
             if (g_bot_debug_reaction->integer) {
                 gi.Printf(
                     "BOT %d focus %d, reaction remaining %d ms\n",
@@ -922,6 +920,8 @@ BotMoveClearReason BotController::RefreshAttackState(void)
                 );
             }
         }
+        const bool stopSearch = m_combat.search.action != BotTactics::Action::None;
+        m_combat.search = {};
         m_enemy.enemy = best;
         if (m_reaction.moveClearReason == BotMoveClearReason::Reaction) {
             m_reaction.clearLook();
@@ -940,6 +940,9 @@ BotMoveClearReason BotController::RefreshAttackState(void)
         m_combat.attackTime        = now + 500 + (int)BotRandom(1000.f);
         m_combat.attackStopAimTime = now + 500;
         beliefMap.UpdateFromSighting(m_enemy.lastPos);
+        if (stopSearch) {
+            return BotMoveClearReason::CombatStop;
+        }
     } else {
         m_combat.aim.Interrupt();
         if (m_combat.attackTime && now >= m_combat.attackTime) {
@@ -1192,58 +1195,106 @@ void BotController::RefreshOverwatchState(void)
     m_overwatch.spotIndex        = -1;
 }
 
-Vector BotController::ProbeLOSPosition(const Vector& targetPos)
+Vector BotController::ProbeLOSPosition(BotTactics::Action action, int side)
 {
-    if (targetPos == vec_zero) {
-        return vec_zero;
-    }
-
-    static const float kAngles[] = {30.f, -30.f, 60.f, -60.f, 90.f, -90.f};
-    static const float kRadii[]  = {256.f, 384.f, 512.f};
-
-    Vector forward = targetPos - controlledEnt->origin;
-    forward.z      = 0;
-    if (forward.lengthSquared() < Square(1.0f)) {
+    using BotTactics::Action;
+    const Vector origin  = controlledEnt->origin;
+    Vector       forward = m_enemy.lastPos - origin;
+    forward.z            = 0;
+    if (forward.lengthSquared() < 1) {
         return vec_zero;
     }
     VectorNormalizeFast(forward);
-    Vector right(-forward.y, forward.x, 0);
-
-    Vector eyeOffset(0, 0, controlledEnt->viewheight);
-    Vector targetEye = targetPos + Vector(0, 0, (float)controlledEnt->viewheight);
-
-    // Two-pass: all sight traces first (cheap), CanMoveTo only on those that pass (expensive).
-    Vector sightPassed[18];
-    int    numSightPassed = 0;
-
-    for (int ri = 0; ri < 3; ri++) {
-        for (int ai = 0; ai < 6; ai++) {
-            float  rad       = DEG2RAD(kAngles[ai]);
-            Vector candidate = controlledEnt->origin + (forward * cosf(rad) + right * sinf(rad)) * kRadii[ri];
-            candidate.z      = controlledEnt->origin.z;
-
-            if (G_SightTrace(
-                    candidate + eyeOffset,
-                    vec_zero,
-                    vec_zero,
-                    targetEye,
-                    controlledEnt,
-                    (Entity *)NULL,
-                    MASK_CANSEE,
-                    false,
-                    "ProbeLOSPosition"
-                )) {
-                sightPassed[numSightPassed++] = candidate;
-            }
-        }
+    const Vector lateral = Vector(-forward.y, forward.x, 0) * side;
+    if (action == Action::Feint) {
+        // A feint must look like a short withdrawal. Never path around an obstacle for it.
+        const Vector   goal  = origin - forward * 96;
+        auto           clear = BotLearn::CheckRoute(*controlledEnt, movement, (-forward).toYaw());
+        BotLearn::Step end;
+        end.along = 96;
+        return clear && clear({}, end, true) ? goal : vec_zero;
     }
 
-    for (int i = 0; i < numSightPassed; i++) {
-        if (movement.CanMoveTo(sightPassed[i])) {
-            return sightPassed[i];
+    // Probe one side at a time. Use world geometry so an unseen player
+    // crossing the remembered sight line cannot influence the choice.
+    for (float radius : {192.f, 320.f, 448.f}) {
+        const Vector goal = origin + lateral * radius + forward * (action == Action::Flank ? radius * .6f : -64.f);
+        if (action == Action::Flank) {
+            const Vector eye = goal + Vector(0, 0, controlledEnt->viewheight);
+            auto hit = G_Trace(eye, vec_zero, vec_zero, m_enemy.lastAim, controlledEnt, MASK_SOLID, false, "BotFlank");
+            if (hit.startsolid || hit.fraction < 1) {
+                continue;
+            }
+        }
+        if (!movement.IsPositionBanned(goal) && movement.CanMoveTo(goal)) {
+            return goal;
         }
     }
     return vec_zero;
+}
+
+void BotController::AdvanceSearch(BotCombatIntent& intent)
+{
+    using BotTactics::Action;
+    auto&        search       = m_combat.search;
+    const int    now          = level.inttime;
+    const Vector origin       = controlledEnt->origin;
+    const int    age          = now - m_combat.lastSeenTime;
+    m_combat.attackTime       = m_combat.lastSeenTime + BotTactics::Search::Lifetime;
+    intent.aimType            = BotAimDirective::AimAtPoint;
+    intent.aimTarget          = m_enemy.lastAim;
+    const Action previous     = search.action;
+    const int    previousSide = search.side;
+    if (age >= BotTactics::Search::Lifetime) {
+        search.action = Action::Leave;
+    } else if (previous == Action::None) {
+        const bool hit    = m_reaction.damageTime >= 0 && m_reaction.damageAt < 0 && now - m_reaction.damageTime < 1000;
+        const bool window = m_enemy.headOnly || m_enemy.lastAim.z > controlledEnt->EyePosition().z + 96;
+        search.Begin(
+            now, (m_enemy.lastPos - origin).length(), window, hit || m_combat.motion.ExhaustedPeeks(), BotRandomInt(10)
+        );
+    } else {
+        search.Advance(now, age, (m_combat.searchGoal - origin).length(), movement.IsMoving());
+    }
+
+    if (previous == Action::None || search.action != previous || search.side != previousSide) {
+        while (search.action != Action::Hold && search.action != Action::Leave) {
+            Vector goal =
+                search.action == Action::Pursue ? m_enemy.lastPos : ProbeLOSPosition(search.action, search.side);
+            if (goal != vec_zero && !movement.IsPositionBanned(goal)
+                && (search.action != Action::Pursue || movement.CanMoveTo(goal))) {
+                m_combat.searchGoal = goal;
+                search.Issued(now, (goal - origin).length());
+                intent.moveType    = BotMoveRequestType::MoveTo;
+                intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
+                intent.moveTarget  = goal;
+                break;
+            }
+            search.Blocked();
+        }
+        if (search.action == Action::Leave && BotLearn::Reaction::Recognized(now, m_combat.lastSeenTime)) {
+            search.action = Action::Hold;
+            search.until  = m_combat.lastSeenTime + 400;
+        }
+        if (g_bot_debug_reaction->integer >= 2) {
+            static constexpr const char *names[] = {"none", "hold", "pursue", "flank", "relocate", "feint", "leave"};
+            gi.Printf(
+                "BOT %d search %s side=%d alternate=%d age=%d\n",
+                controlledEnt->entnum,
+                names[int(search.action)],
+                search.side,
+                int(search.alternate),
+                age
+            );
+        }
+    }
+    intent.run = search.action != Action::Hold && (search.action != Action::Flank || search.best > 192);
+    if (search.action == Action::Hold || search.action == Action::Leave) {
+        intent.moveClearReason = BotMoveClearReason::CombatStop;
+        if (search.action == Action::Leave) {
+            ClearEnemy();
+        }
+    }
 }
 
 bool BotController::CheckWindows(Vector *outWindowPos, Vector *outLookDir)
@@ -1398,14 +1449,18 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         controlledEnt->GetLadder() != nullptr
     };
     const bool permit = control.Permitted();
-    if (!permit) {
+    const bool validFocus = snapshot.attackActive && m_enemy.enemy && IsValidEnemy(m_enemy.enemy);
+    if (!permit || !validFocus) {
+        if (m_combat.search.action != BotTactics::Action::None) {
+            intent.moveClearReason = BotMoveClearReason::CombatStop;
+            m_combat.search = {};
+        }
         m_combat.motion.Interrupt();
     }
     if (snapshot.attackActive) {
         bool    bMelee     = false;
         bool    bCanSee    = false;
         bool    bCanAttack = false;
-        float   fEnemyDistanceSquared;
         float   fDistanceSquared = 0.0f;
         Weapon *pWeap            = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
         bool    bNoMove          = false;
@@ -1415,8 +1470,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         intent.mode        = BotEngagementMode::Attack;
         intent.stuckPolicy = BotStuckPolicy::Ignore;
 
-        if (!m_enemy.enemy || !IsValidEnemy(m_enemy.enemy)) {
-            m_combat.motion.Interrupt();
+        if (!validFocus) {
             if (level.inttime < m_combat.attackStopAimTime && m_enemy.lastPos != vec_zero) {
                 intent.aimType      = BotAimDirective::AimAtPoint;
                 intent.aimTarget    = m_enemy.lastAim;
@@ -1598,12 +1652,9 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             intent.aimType   = BotAimDirective::AimAtPoint;
             intent.aimTarget = vTarget + m_combat.aimOffset * m_profile.aimSpreadMult;
         } else if (!bCanSee) {
-            if (level.inttime < m_combat.attackStopAimTime || m_combat.losRecoverPos != vec_zero
-                || level.inttime < m_combat.lastSeenTime + BOT_LOST_SIGHT_KEEP_MS) {
-                intent.aimType   = BotAimDirective::AimAtPoint;
+            if (level.inttime >= m_combat.reaction.turnAt) {
+                intent.aimType = BotAimDirective::AimAtPoint;
                 intent.aimTarget = m_enemy.lastAim;
-            } else {
-                intent.aimType = BotAimDirective::AimAlongPath;
             }
         }
 
@@ -1618,8 +1669,6 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 }
                 if (intent.motion.id) {
                     m_combat.standingStill  = false;
-                    m_combat.losRecoverPos  = vec_zero;
-                    m_combat.losRecoverTime = 0;
                     intent.moveClearReason  = BotMoveClearReason::CombatStop;
                     return intent;
                 }
@@ -1632,15 +1681,22 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             return intent;
         }
 
-        fEnemyDistanceSquared = (controlledEnt->origin - m_enemy.lastPos).lengthSquared();
+        if (!bCanSee) {
+            m_combat.standingStill = m_combat.crouching = m_combat.crouchDecided = false;
+            m_idle.leanDir = 0;
+            if (permit) {
+                AdvanceSearch(intent);
+            }
+            return intent;
+        }
 
         const float longRangeThreshold = 800 * 800;
         const float midRangeThreshold  = 400 * 400;
 
-        if (bCanSee && bCanAttack && fEnemyDistanceSquared > longRangeThreshold) {
+        if (bCanAttack && fDistanceSquared > longRangeThreshold) {
             m_combat.standingStill = true;
             intent.moveClearReason = BotMoveClearReason::CombatStop;
-        } else if (bCanSee && bCanAttack && fEnemyDistanceSquared > midRangeThreshold) {
+        } else if (bCanAttack && fDistanceSquared > midRangeThreshold) {
             if (BotRandomPercent(30.0f)) {
                 m_combat.standingStill = true;
                 intent.moveClearReason = BotMoveClearReason::CombatStop;
@@ -1651,7 +1707,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             m_combat.standingStill = false;
         }
 
-        if (bCanSee && m_combat.standingStill) {
+        if (m_combat.standingStill) {
             if (level.inttime >= m_idle.leanTime) {
                 m_idle.leanTime = level.inttime + 1500 + (int)BotRandom(2000.0f);
                 int roll        = BotRandomInt(5);
@@ -1683,7 +1739,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         intent.leanDir = m_idle.leanDir;
         intent.run     = !m_combat.standingStill;
 
-        if (bCanSee && !bMelee) {
+        if (!bMelee) {
             if (m_combat.standingStill && m_profile.longRangeStrafeChance <= 0.0f) {
                 m_combat.strafeDir  = 0;
                 m_combat.strafeTime = level.inttime + 250;
@@ -1722,50 +1778,12 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             return intent;
         }
 
-        if (bCanSee && bCanAttack && !bMelee) {
-            intent.moveClearReason  = BotMoveClearReason::CombatStop;
-            m_combat.losRecoverPos  = vec_zero;
-            m_combat.losRecoverTime = 0;
-        } else if (bMelee || !bCanSee) {
-            Vector moveTarget = m_enemy.lastPos;
-
-            if (!bCanSee && !bMelee) {
-                if (m_combat.losRecoverTime == 0
-                    || (m_combat.losRecoverPos == vec_zero && level.inttime >= m_combat.losRecoverTime + 500)) {
-                    m_combat.losRecoverPos  = ProbeLOSPosition(m_enemy.lastPos);
-                    m_combat.losRecoverTime = level.inttime;
-
-                    if (g_bot_debug_state->integer >= 2) {
-                        if (m_combat.losRecoverPos != vec_zero) {
-                            gi.Printf(
-                                "BOT %s: Combat LOS probe -> (%.0f, %.0f, %.0f)\n",
-                                controlledEnt->client->pers.netname,
-                                m_combat.losRecoverPos.x,
-                                m_combat.losRecoverPos.y,
-                                m_combat.losRecoverPos.z
-                            );
-                        } else {
-                            gi.Printf("BOT %s: Combat LOS probe - no pos found\n", controlledEnt->client->pers.netname);
-                        }
-                    }
-                }
-                if (m_combat.losRecoverPos != vec_zero) {
-                    moveTarget = m_combat.losRecoverPos;
-                }
-            }
-
+        if (bCanAttack && !bMelee) {
+            intent.moveClearReason = BotMoveClearReason::CombatStop;
+        } else if (bMelee) {
             intent.moveType    = BotMoveRequestType::MoveTo;
             intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
-            intent.moveTarget  = moveTarget;
-
-            // Fixed in OPM
-            //  MoveDone() is also true on the first frame without sight, before the move above starts, so a
-            //  bot dropped its enemy whenever it lost sight for a moment and reacted to it again afresh.
-            //  Keep the fight going toward the last known position for a while first.
-            if (!bCanSee && movement.MoveDone() && level.inttime >= m_combat.lastSeenTime + BOT_LOST_SIGHT_KEEP_MS) {
-                ClearEnemy();
-                return intent;
-            }
+            intent.moveTarget  = m_enemy.lastPos;
         }
 
         if (movement.IsMoving() || intent.moveType == BotMoveRequestType::MoveTo) {
@@ -1779,7 +1797,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         intent.mode        = BotEngagementMode::Curious;
         intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
 
-        if (CheckWindows()) {
+        if (m_curious.phase == BotCuriousPhase::Run && CheckWindows()) {
             intent.attackLeft          = BotButtonAction::Toggle;
             intent.updatedLastFireTime = true;
         } else {
@@ -2079,7 +2097,9 @@ void BotController::AdvanceInvestigation(BotCombatIntent& intent)
         intent.radius        = m_curious.moveRadius;
     }
 
-    intent.run = m_curious.phase == BotCuriousPhase::Run || level.inttime >= m_curious.phaseUntil;
+    intent.run = BotTactics::RunToSound(
+        m_curious.phase == BotCuriousPhase::Walk, level.inttime >= m_curious.phaseUntil, distToTarget
+    );
     SetInvestigationAim(intent, false);
 }
 
@@ -2674,8 +2694,8 @@ BotHazardIntent BotController::BuildHazardIntent(const BotPerceptionSnapshot& sn
 std::optional<Vector> BotController::PatrolWaypoint(const Vector& belief)
 {
     const auto& places = BotLearn::Active().places;
-    if (places.empty() || level.inttime < m_patrol.nextChoice || IsScriptControlled()
-        || m_hazardMode != BotHazardMode::None || movement.WasGivenUp()) {
+    if ((places.empty() && g_bot_debug_reaction->integer < 2) || level.inttime < m_patrol.nextChoice
+        || IsScriptControlled() || m_hazardMode != BotHazardMode::None || movement.WasGivenUp()) {
         return {};
     }
     m_patrol.nextChoice                     = level.inttime + 3000;
@@ -2709,9 +2729,6 @@ std::optional<Vector> BotController::PatrolWaypoint(const Vector& belief)
     {
         Vector delta  = Vector(p.x, p.y, p.z) - from;
         float  length = delta.lengthXY();
-        if (length < 128 || fabsf(delta.z) > STEPSIZE) {
-            return false;
-        }
         auto clear = BotLearn::CheckRoute(*controlledEnt, movement, delta.toYaw());
         if (!clear) {
             return false;
@@ -2729,7 +2746,22 @@ std::optional<Vector> BotController::PatrolWaypoint(const Vector& belief)
         }
         return true;
     };
-    auto point = m_patrol.Choose(places, map, {from.x, from.y, from.z}, goal, penalty, reachable);
+    auto point = m_patrol.Choose(places, map, {from.x, from.y, from.z}, goal, penalty, reachable, STEPSIZE);
+    if (g_bot_debug_reaction->integer >= 2) {
+        gi.Printf(
+            "BOT %d waypoint eligible=%u rejected=%u %s from %.0f %.0f %.0f\n",
+            controlledEnt->entnum,
+            m_patrol.eligible,
+            m_patrol.rejected,
+            point ? "chosen" : "fallback",
+            from.x,
+            from.y,
+            from.z
+        );
+        if (point) {
+            m_debugWaypoint = Vector(point->x, point->y, point->z);
+        }
+    }
     if (point) {
         return Vector(point->x, point->y, point->z);
     }
@@ -2762,6 +2794,10 @@ BotLearn::MotionRequest BotController::AdvanceTravel(bool investigate)
         level.inttime, level.intframetime, {pos.x, pos.y, pos.z},
           dir.toYaw(), sv_runspeed->value
     };
+    if (g_bot_debug_reaction->integer >= 2 && level.inttime >= m_debugTravelTime) {
+        gi.Printf("BOT %d travel variant=%u phase=%d\n", controlledEnt->entnum, q.weapon, int(q.key.phase));
+        m_debugTravelTime = level.inttime + 3000;
+    }
     return m_travel.Advance(
         model, q, frame, m_combat.aimSeed, BotLearn::CheckRoute(*controlledEnt, movement, m_travel.Basis(frame.tangent))
     );
@@ -3589,6 +3625,7 @@ void BotController::UpdateBotStates(void)
     m_botCmd.serverTime = level.svsTime;
 
     if (g_bot_manualmove->integer) {
+        m_combat.search = {};
         m_combat.motion.Interrupt();
         m_combat.aim.Interrupt();
         m_travel.Interrupt();
@@ -3646,6 +3683,15 @@ void BotController::UpdateBotStates(void)
     beliefMap.Decay(level.frametime);
     beliefMap.ClearZonesVisibleFrom(controlledEnt, m_profile.spotPeripheralFov);
 
+    if (g_bot_debug_reaction->integer < 2) {
+        m_debugWaypoint.reset();
+    } else if (m_debugWaypoint) {
+        const bool arrived = (*m_debugWaypoint - controlledEnt->origin).lengthSquared() <= Square(48);
+        if (arrived || !movement.IsMoving()) {
+            gi.Printf("BOT %d waypoint %s\n", controlledEnt->entnum, arrived ? "arrived" : "ended");
+            m_debugWaypoint.reset();
+        }
+    }
     BotMoveClearReason perceptionClearReason = RefreshPerceptionState();
     if (m_sequenceRecovery.clearMove) {
         m_sequenceRecovery.clearMove = false;
@@ -3667,6 +3713,16 @@ void BotController::UpdateBotStates(void)
     BotResolvedCommand command =
         ResolveIntents(combat, hazard, tactical, travel, perceptionClearReason, transitionClearReason);
     ApplyScriptControl(command);
+    if (m_debugWaypoint
+        && (command.moveType != BotMoveRequestType::None || command.moveClearReason != BotMoveClearReason::None
+            || !snapshot.idleActive)) {
+        const Vector p = *m_debugWaypoint;
+        if (command.moveType == BotMoveRequestType::MoveTo && command.moveTarget == p && snapshot.idleActive) {
+            gi.Printf("BOT %d waypoint issued %.0f %.0f %.0f\n", controlledEnt->entnum, p.x, p.y, p.z);
+        } else {
+            m_debugWaypoint.reset();
+        }
+    }
     ExecuteResolvedCommand(command);
 
     if (command.sequence.direct) {
@@ -4382,8 +4438,8 @@ void BotController::ClearEnemy(void)
     m_combat.aim.Interrupt();
     m_enemy.visible            = false;
     m_enemy.lastAim            = vec_zero;
-    m_combat.losRecoverPos     = vec_zero;
-    m_combat.losRecoverTime    = 0;
+    m_combat.search = {};
+    m_combat.motion.ResetPeeks();
     ResetPassiveSpotAwareness();
     m_enemy.enemy              = NULL;
     m_enemy.oldPos             = vec_zero;
@@ -4497,6 +4553,8 @@ void BotController::Spawned(void)
 {
     m_travel = {};
     m_patrol = {};
+    m_debugWaypoint.reset();
+    m_debugTravelTime = 0;
     StopSequence("the bot respawned");
     m_sequenceRecovery.reset();
     FinishActiveScriptCommand(BotScriptCommandStatus::Cancelled);
@@ -4555,6 +4613,7 @@ void BotController::Think()
 void BotController::Killed(const Event& ev)
 {
     m_travel.Interrupt();
+    m_combat.search = {};
     Entity *attacker;
 
     m_combat.motion.Interrupt();
@@ -4672,6 +4731,7 @@ void BotController::GotKill(const Event& ev)
     //  enemy so RefreshAttackState can find a new target. Keep m_combat.attackTime
     //  active so the bot stays in combat mode and continues scanning for enemies.
     //
+    m_combat.search = {};
     m_enemy.enemy       = NULL;
     m_enemy.visible            = false;
     m_combat.challenger.target = nullptr;

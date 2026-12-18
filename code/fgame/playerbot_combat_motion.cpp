@@ -13,6 +13,9 @@ namespace BotLearn
 
     MotionRequest Motion::Fail(int now)
     {
+        if (plan && cover) {
+            ++failedPeeks;
+        }
         Interrupt();
         nextSearch = now + (++failures >= 2 ? 1500 : 350);
         return {};
@@ -94,7 +97,8 @@ namespace BotLearn
             auto& steps = plan->gesture.steps;
             auto& end   = steps.back();
             burst       = std::any_of(steps.begin(), steps.end(), [](auto& s) { return s.held & 1u; });
-            cover       = sight && (last == Action::Strafe || last == Action::Retreat || last == Action::Duck)
+            cover       = !ExhaustedPeeks() && sight
+                 && (last == Action::Strafe || last == Action::Retreat || last == Action::Duck)
                  && std::hypot(end.along, end.lateral) >= 24 && std::hypot(end.along, end.lateral) <= 144
                  && sight(steps.front()) && !sight(end);
         }

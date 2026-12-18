@@ -29,6 +29,7 @@ namespace BotLearn
     };
 
     struct Patrol {
+        unsigned                           eligible = 0, rejected = 0;
         std::array<std::optional<Cell>, 4> recent {};
         size_t                             cursor     = 0;
         int                                nextChoice = 0;
@@ -38,7 +39,8 @@ namespace BotLearn
                           Point                              from,
                           std::optional<Point>               goal,
                           const std::function<float(Point)>& penalty,
-                          const std::function<bool(Point)>&  reachable
+                          const std::function<bool(Point)>&  reachable,
+                          float                              maxRise = 18
                       );
     };
 } // namespace BotLearn

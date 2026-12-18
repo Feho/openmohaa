@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_combat_aim.h"
 #include "playerbot_combat_motion.h"
 #include "playerbot_travel.h"
+#include "playerbot_tactics.h"
 #include "player.h"
 #include "navigate.h"
 #include "navigation_path.h"
@@ -340,8 +341,8 @@ struct BotCombatState {
     bool   standingStill        = false;    // Standing still to aim
     bool   crouching            = false;    // Currently crouching in combat
     bool   crouchDecided        = false;    // Whether crouch decision was made
-    Vector losRecoverPos        = vec_zero; // Cached probe result for LOS recovery move
-    int    losRecoverTime       = 0;        // level.inttime when probe ran; 0 = no valid cache
+    BotTactics::Search search;
+    Vector searchGoal = vec_zero;
     SafePtr<Sentient> spotAwarenessEnemy = NULL;
     float             spotAwareness      = 0.0f;
 
@@ -896,6 +897,8 @@ private:
     BotSequenceRecovery m_sequenceRecovery;
     BotLearn::Patrol m_patrol;
     BotLearn::Travel m_travel;
+    std::optional<Vector> m_debugWaypoint;
+    int m_debugTravelTime = 0;
     BotLearn::MotionRequest AdvanceTravel(bool investigate);
     std::optional<Vector> PatrolWaypoint(const Vector& belief);
     BotStanceState      m_stance;
@@ -974,7 +977,8 @@ private:
     int         CombatReactionDelay();
     bool        FriendlyInLineOfFire() const;
     bool        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
-    Vector      ProbeLOSPosition(const Vector& targetPos);
+    Vector      ProbeLOSPosition(BotTactics::Action action, int side);
+    void        AdvanceSearch(BotCombatIntent& intent);
     bool        IsMovementScripted(void) const;
     bool        IsInvestigating(void) const;
     bool        CanInvestigate(const Vector& vPos, int iType) const;
