@@ -3,8 +3,8 @@
 // Added in OPM
 //  Implements a spatial belief map that discretizes the map into zones and
 //  tracks the estimated probability of enemy presence in each zone. The map
-//  is updated from events (weapon fire, footsteps, explosions), direct
-//  sightings, and death locations. Beliefs decay over time without
+//  is updated from events (weapon fire, footsteps, explosions) and direct
+//  sightings. Beliefs decay over time without
 //  reinforcement. Used to drive idle patrol, pre-aiming, and curious state.
 
 #include "g_local.h"
@@ -281,23 +281,29 @@ void BotBeliefMap::UpdateFromSighting(Vector pos)
     zone.lastUpdateTime = level.inttime;
 }
 
-/*
-====================
-UpdateFromDeath
-
-Where this bot died. High belief that persists longer (slower decay
-handled by the decay rate difference in the calling code — death beliefs
-use a higher initial value).
-====================
-*/
-void BotBeliefMap::UpdateFromDeath(Vector pos)
+void BotBeliefMap::UpdateFromReport(Vector pos)
 {
-    if (!m_bInitialized) {
-        return;
-    }
+    AddBelief(FindZoneForPos(pos), .35f, .35f);
+}
 
-    int zoneIndex = FindZoneForPos(pos);
-    AddBelief(zoneIndex, 0.8f);
+void BotBeliefMap::ReserveZone(Vector pos)
+{
+    const int index = FindZoneForPos(pos);
+    if (index >= 0) {
+        m_zones.ObjectAt(index + 1).reservedUntil = level.inttime + 600;
+    }
+}
+
+float BotBeliefMap::PatrolCost(Vector from, Vector to) const
+{
+    const int index = FindZoneForPos(to);
+    const bool reserved = index >= 0 && m_zones.ObjectAt(index + 1).reservedUntil > level.inttime;
+    return std::min(.95f, caution * PatrolRisk(from, to) + (reserved ? .42f : 0.f));
+}
+
+float BotBeliefMap::PatrolRisk(Vector from, Vector to) const
+{
+    return match.Risk({from.x, from.y, from.z}, {to.x, to.y, to.z}, level.inttime);
 }
 
 /*
@@ -317,6 +323,8 @@ void BotBeliefMap::SeedFromSpawnPoints(Player *player)
         return;
     }
 
+    // Score the next patrol from the new spawn, including any recent danger.
+    m_iCurrentTargetZone = -1;
     const float spawnBelief = 0.8f;
 
     teamtype_t botTeam = player->GetTeam();
@@ -461,7 +469,7 @@ int BotBeliefMap::GetBestZone(Vector myPos)
         float dist       = delta.length();
         float distFactor = 1.0f - (dist / maxDist) * 0.7f;
 
-        float score = zone.belief * distFactor;
+        float score = zone.belief * distFactor * (1 - PatrolCost(myPos, zone.investigatePos));
 
         if (score > bestScore) {
             bestScore = score;

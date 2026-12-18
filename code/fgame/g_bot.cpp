@@ -293,6 +293,7 @@ void G_BotShift(int clientNum)
     // Allocate the new entity
     //
     level.spawn_entnum = newEnt - g_entities;
+    botManager.getControllerManager().ForgetOpponent(level.spawn_entnum);
     level.AllocEdict(ent->entity);
 
     //

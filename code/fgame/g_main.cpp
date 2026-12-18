@@ -1836,6 +1836,7 @@ void G_BeginIntermission2(void)
 
     level.playerfrozen     = qtrue;
     level.intermissiontime = level.time;
+    botManager.getControllerManager().EndMatch();
 
     ent = (Entity *)G_FindClass(NULL, "info_player_intermission");
 

@@ -354,6 +354,8 @@ const char *BotController::GetTacticalModeName(BotTacticalMode mode) const
     switch (mode) {
     case BotTacticalMode::Idle:
         return "Idle";
+    case BotTacticalMode::Objective:
+        return "Objective";
     case BotTacticalMode::Overwatch:
         return "Overwatch";
     case BotTacticalMode::Sequence:
@@ -450,7 +452,10 @@ BotMoveClearReason BotController::RefreshPerceptionState(void)
     BotMoveClearReason moveClearReason = RefreshAttackState();
     BotSetMoveClearReason(moveClearReason, RefreshCuriousState());
     RefreshGrenadeState();
-    RefreshOverwatchState();
+    RefreshTeam();
+    if (m_team.goal.task == BotTeam::Task::None) {
+        RefreshOverwatchState();
+    }
 
     return moveClearReason;
 }
@@ -461,8 +466,9 @@ BotPerceptionSnapshot BotController::BuildPerceptionSnapshot(void) const
     const float            grenadeRadiusSq = Square(g_bot_grenade_avoid_radius->value);
 
     snapshot.attackActive = (m_combat.attackTime > level.inttime);
-    snapshot.curiousActive =
-        !snapshot.attackActive && m_curious.time > level.inttime;
+    snapshot.objectiveActive = m_team.goal.task != BotTeam::Task::None && !snapshot.attackActive
+                            && !m_sequence.IsActive() && m_grenade.avoidTime <= level.inttime;
+    snapshot.curiousActive = !snapshot.attackActive && !snapshot.objectiveActive && m_curious.time > level.inttime;
     snapshot.grenadeActive =
         (m_grenade.grenade && m_grenade.grenade->IsSubclassOfProjectile()
          && (m_grenade.grenade->origin - controlledEnt->origin).lengthSquared() < grenadeRadiusSq)
@@ -471,7 +477,8 @@ BotPerceptionSnapshot BotController::BuildPerceptionSnapshot(void) const
         m_overwatch.dwellUntil && (!m_overwatch.committedSince || m_overwatch.dwellUntil > level.inttime);
     snapshot.sequenceActive = m_sequence.IsActive();
     snapshot.idleActive =
-        !snapshot.curiousActive && !snapshot.attackActive && !snapshot.overwatchActive && !snapshot.sequenceActive;
+        !snapshot.curiousActive && !snapshot.attackActive && !snapshot.overwatchActive && !snapshot.sequenceActive
+        && !snapshot.objectiveActive;
     snapshot.moving            = movement.IsMoving();
     snapshot.anchorActive      = snapshot.overwatchActive;
     snapshot.anchorDistSq      = FLT_MAX;
@@ -530,6 +537,8 @@ BotMoveClearReason BotController::UpdateModeTransitions(const BotPerceptionSnaps
     BotTacticalMode nextTactical = BotTacticalMode::None;
     if (snapshot.sequenceActive) {
         nextTactical = BotTacticalMode::Sequence;
+    } else if (snapshot.objectiveActive) {
+        nextTactical = BotTacticalMode::Objective;
     } else if (snapshot.overwatchActive) {
         nextTactical = BotTacticalMode::Overwatch;
     } else if (snapshot.idleActive) {
@@ -582,6 +591,9 @@ BotMoveClearReason BotController::UpdateModeTransitions(const BotPerceptionSnaps
             );
         }
 
+        if (nextTactical == BotTacticalMode::Objective || m_tacticalMode == BotTacticalMode::Objective) {
+            moveClearReason = BotMoveClearReason::ModeTransition;
+        }
         if (nextTactical == BotTacticalMode::Overwatch) {
             m_idle.reset();
             if (g_bot_debug_state->integer) {
@@ -950,6 +962,11 @@ BotMoveClearReason BotController::RefreshAttackState(void)
         m_combat.attackTime        = now + 500 + (int)BotRandom(1000.f);
         m_combat.attackStopAimTime = now + 500;
         beliefMap.UpdateFromSighting(m_enemy.lastPos);
+        const Vector& seen = m_enemy.lastAim;
+        if (best->IsSubclassOfPlayer() && beliefMap.match.See(best->entnum, {seen.x, seen.y, seen.z}, now)
+            && g_bot_debug_reaction->integer >= 2) {
+            gi.Printf("BOT %d recognized a repeated position\n", controlledEnt->entnum);
+        }
         if (stopSearch) {
             return BotMoveClearReason::CombatStop;
         }
@@ -2434,6 +2451,9 @@ std::optional<Vector> BotController::RunGazeTarget()
                 score += 1.0f;
             }
 
+            score += beliefMap.match.Glance(
+                {eyes.x, eyes.y, eyes.z}, {forward.x, forward.y, forward.z}, open, level.inttime
+            );
             if (!best || score > bestScore) {
                 best      = eyes + forward * open;
                 bestScore = score;
@@ -2722,21 +2742,7 @@ std::optional<Vector> BotController::PatrolWaypoint(const Vector& belief)
     auto penalty = [&](BotLearn::Point p)
     {
         Vector to(p.x, p.y, p.z);
-        float  cost = .35f * beliefMap.GetBeliefAtPos(to);
-        if (g_gametype->integer >= GT_TEAM) {
-            for (int i = 0; i < game.maxclients; ++i) {
-                auto& e = g_entities[i];
-                if (!e.inuse || !e.entity || e.entity == controlledEnt || !e.entity->isSubclassOf(Player)) {
-                    continue;
-                }
-                auto ally = static_cast<Player *>(e.entity);
-                if (!ally->IsDead() && ally->GetTeam() == controlledEnt->GetTeam()
-                    && (ally->origin - to).lengthSquared() < Square(256)) {
-                    cost += .45f;
-                }
-            }
-        }
-        return cost;
+        return .35f * beliefMap.GetBeliefAtPos(to) + beliefMap.PatrolCost(from, to);
     };
     auto reachable = [&](BotLearn::Point p)
     {
@@ -2820,6 +2826,9 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
 {
     if (snapshot.sequenceActive) {
         return AdvanceSequenceAndBuildIntent();
+    }
+    if (snapshot.objectiveActive) {
+        return ObjectiveIntent();
     }
 
     BotTacticalIntent intent;
@@ -3112,25 +3121,19 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
         // target. Discard it so the next intent picks somewhere different.
         if (ai_debugpath->integer) {
             gi.Printf(
-                "BOT[%d] WasGivenUp — clearing beliefPos=%s deathPos=%s\n",
-                controlledEnt->entnum,
-                beliefPos != vec_zero ? "yes" : "no",
-                m_enemy.deathPos != vec_zero ? "yes" : "no"
+                "BOT[%d] WasGivenUp — clearing beliefPos=%s\n", controlledEnt->entnum, beliefPos != vec_zero ? "yes" : "no"
             );
         }
         if (beliefPos != vec_zero) {
             beliefMap.ClearZone(beliefPos);
         }
-        m_enemy.deathPos = vec_zero;
     }
 
     if (!movement.IsMoving()) {
-        if (m_enemy.deathPos == vec_zero) {
-            if (auto waypoint = PatrolWaypoint(beliefPos)) {
-                intent.moveType   = BotMoveRequestType::MoveTo;
-                intent.moveTarget = *waypoint;
-                return intent;
-            }
+        if (auto waypoint = PatrolWaypoint(beliefPos)) {
+            intent.moveType   = BotMoveRequestType::MoveTo;
+            intent.moveTarget = *waypoint;
+            return intent;
         }
         if (beliefPos != vec_zero) {
             intent.moveType   = BotMoveRequestType::MoveNear;
@@ -3139,13 +3142,6 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
 
             if (movement.MoveDone() && (beliefPos - controlledEnt->origin).lengthSquared() <= Square(256)) {
                 beliefMap.ClearZone(beliefPos);
-            }
-        } else if (m_enemy.deathPos != vec_zero) {
-            intent.moveType   = BotMoveRequestType::MoveTo;
-            intent.moveTarget = m_enemy.deathPos;
-
-            if (movement.MoveDone() && (m_enemy.deathPos - controlledEnt->origin).lengthSquared() <= Square(256)) {
-                m_enemy.deathPos = vec_zero;
             }
         } else {
             Vector randomDir(G_CRandom(16), G_CRandom(16), G_CRandom(16));
@@ -3196,6 +3192,9 @@ BotResolvedCommand BotController::ResolveIntents(
     }
 
     if (tactical.mode != BotTacticalMode::None) {
+        if (tactical.useObjective && hazard.mode == BotHazardMode::None && combat.mode == BotEngagementMode::None) {
+            resolved.useButton = BotButtonAction::Hold;
+        }
         resolved.tacticalMode        = tactical.mode;
         resolved.reload              = tactical.reload;
         resolved.run                 = tactical.run && resolved.run;
@@ -3652,6 +3651,10 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
     ApplyButtonAction(
         BUTTON_ATTACKRIGHT, blocked && !m_scriptControl.secondaryFire ? BotButtonAction::Clear : command.attackRight
     );
+    if (command.tacticalMode == BotTacticalMode::Objective && command.useButton == BotButtonAction::Hold
+        && !(m_botCmd.buttons & BUTTON_USE) && g_bot_debug_reaction->integer >= 2) {
+        gi.Printf("BOT %d objective use\n", controlledEnt->entnum);
+    }
     ApplyButtonAction(BUTTON_USE, command.useButton);
 
     if (command.updatedLastFireTime && !blocked) {
@@ -3687,6 +3690,9 @@ void BotController::UpdateBotStates(void)
     if (g_bot_manualmove->integer || IsScriptControlled() || m_sequence.IsActive() || controlledEnt->IsDead()
         || controlledEnt->IsSpectator() || controlledEnt->GetTeam() == TEAM_NONE
         || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
+        botManager.getControllerManager().board.Leave(controlledEnt->entnum);
+        m_team = {};
+        m_team.lastReport = level.inttime;
         m_attention = {};
         m_pace      = {};
     }
@@ -3779,6 +3785,7 @@ void BotController::UpdateBotStates(void)
     BotResolvedCommand command =
         ResolveIntents(combat, hazard, tactical, travel, perceptionClearReason, transitionClearReason);
     ApplyScriptControl(command);
+    ReserveRoute(command);
     if (m_debugWaypoint
         && (command.moveType != BotMoveRequestType::None || command.moveClearReason != BotMoveClearReason::None
             || !snapshot.idleActive)) {
@@ -3802,7 +3809,7 @@ void BotController::UpdateBotStates(void)
         if (!command.motion.id && !(command.travel.id && command.travel.step.stance)) {
             RestoreStance();
         }
-        if (!ScriptControlsUse()) {
+        if (!ScriptControlsUse() && command.useButton != BotButtonAction::Hold) {
             CheckUse();
         }
     }
@@ -4387,11 +4394,18 @@ bool BotController::NoticeEvent(
             return false;
         }
 
-        // Ignore teammates
         if (pSentOwner->IsSubclassOfPlayer()) {
             Player *p = static_cast<Player *>(pSentOwner);
 
             if (g_gametype->integer >= GT_TEAM && p->GetTeam() == controlledEnt->GetTeam()) {
+                // A visible ally firing suggests a direction to cover, without revealing their target.
+                if (iType == AI_EVENT_WEAPON_FIRE && fDistanceSquared < Square(1024)
+                    && level.inttime >= m_team.nextAllyCue && !IsScriptControlled() && !m_sequence.IsActive()) {
+                    m_team.nextAllyCue = level.inttime + 1500;
+                    if (controlledEnt->CanSee(p, m_profile.spotPeripheralFov, 1024, false)) {
+                        beliefMap.UpdateFromReport(p->origin + Vector(p->orientation[0]) * 640.f);
+                    }
+                }
                 return false;
             }
         }
@@ -4617,6 +4631,9 @@ void BotController::UseWeaponWithAmmo()
 
 void BotController::Spawned(void)
 {
+    botManager.getControllerManager().board.Leave(controlledEnt->entnum);
+    m_team = {};
+    m_team.lastReport = level.inttime;
     m_attention = {};
     m_pace      = {};
     m_travel = {};
@@ -4690,11 +4707,13 @@ void BotController::Think()
 
 void BotController::Killed(const Event& ev)
 {
+    botManager.getControllerManager().board.Leave(controlledEnt->entnum);
+    m_team = {};
+    m_team.lastReport = level.inttime;
     m_attention = {};
     m_pace      = {};
     m_travel.Interrupt();
     m_combat.search = {};
-    Entity *attacker;
 
     m_combat.motion.Interrupt();
     m_combat.aim.Interrupt();
@@ -4716,16 +4735,13 @@ void BotController::Killed(const Event& ev)
     m_botEyes.angles[0] = 0;
     m_botEyes.angles[1] = 0;
 
-    attacker = ev.GetEntity(1);
-
-    // Added in OPM
-    //  Record death location in belief map — persists across respawn
-    beliefMap.UpdateFromDeath(controlledEnt->origin);
-
-    if (attacker && attacker == m_enemy.enemy && BotRandomOneIn(5)) {
-        m_enemy.deathPos = m_enemy.lastPos;
-    } else {
-        m_enemy.deathPos = vec_zero;
+    Entity *attacker = ev.GetEntity(1);
+    if (attacker && attacker != controlledEnt && attacker->IsSubclassOfSentient()) {
+        const Vector here = controlledEnt->origin;
+        beliefMap.match.Hurt({here.x, here.y, here.z}, level.inttime, true);
+        if (g_bot_debug_reaction->integer >= 2) {
+            gi.Printf("BOT %d death risk %.2f\n", controlledEnt->entnum, beliefMap.PatrolRisk(here, here));
+        }
     }
 
     // Re-apply the current profile so the next respawn loadout is profile-driven.
@@ -4774,8 +4790,14 @@ void BotController::Damaged(const Event& ev)
         StopSequence("damaged");
     }
 
+    // Fatal damage has already been handled by Killed.
+    if (controlledEnt->health <= 0) {
+        return;
+    }
     m_attention.Stimulus(level.inttime, .25f);
     if (sentAttacker) {
+        const Vector here = controlledEnt->origin;
+        beliefMap.match.Hurt({here.x, here.y, here.z}, level.inttime, false);
         if (sentAttacker == m_reaction.damageSource && level.inttime - m_reaction.damageTime < 750) {
             return;
         }
@@ -4978,6 +5000,8 @@ void BotControllerManager::Init()
 
 void BotControllerManager::Cleanup()
 {
+    board = {};
+    objectives = {};
     int i;
 
     BotController::Init();
@@ -4988,6 +5012,27 @@ void BotControllerManager::Cleanup()
     }
 
     controllers.FreeObjectList();
+}
+
+void BotControllerManager::ForgetOpponent(int slot, Player *changedTeam)
+{
+    board.Leave(slot);
+    for (int i = 1; i <= controllers.NumObjects(); ++i) {
+        auto *controller = controllers.ObjectAt(i);
+        controller->GetBeliefMap().match.Forget(slot, changedTeam && controller->getControlledEntity() == changedTeam);
+    }
+}
+
+void BotControllerManager::EndMatch()
+{
+    board = {};
+    objectives = {};
+    if (g_bot_debug_reaction->integer >= 2) {
+        gi.Printf("BOT clearing match memory for %d controllers\n", controllers.NumObjects());
+    }
+    for (int i = 1; i <= controllers.NumObjects(); ++i) {
+        controllers.ObjectAt(i)->GetBeliefMap().match.EndMatch();
+    }
 }
 
 void BotControllerManager::ThinkControllers()

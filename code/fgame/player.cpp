@@ -9942,6 +9942,7 @@ void Player::SetDM_Team(DM_Team *team)
 
     if (previousTeam != dm_team) {
         BotCapture::Boundary(this);
+        botManager.getControllerManager().ForgetOpponent(entnum, this);
     }
     client->pers.teamnum = dm_team;
     G_SetClientConfigString(edict);
@@ -10066,6 +10067,7 @@ void Player::ArmorDamage(Event *ev)
 void Player::Disconnect(void)
 {
     BotCapture::Disconnect(this);
+    botManager.getControllerManager().ForgetOpponent(entnum);
     Event *ev = new Event;
     ev->AddListener(this);
 

@@ -657,6 +657,17 @@ Event EV_Level_GetForceTeamObjectiveLocation
     EV_GETTER
 );
 
+Event EV_Level_BotSetObjective
+(
+    "bot_setobjective",
+    EV_DEFAULT,
+    "ssVVE",
+    "team task stand look usable",
+    "Set a team task (plant, defuse, advance, guard, rescue) at a stand and look point. "
+    "An optional entity permits use on direct contact. Pass team and clear to remove the task.",
+    EV_NORMAL
+);
+
 Event EV_Level_BotAddTacticalPoint
 (
     "bot_addtacticalpoint",
@@ -673,6 +684,7 @@ Event EV_Level_BotAddTacticalPoint
 extern Event EV_Entity_Start;
 
 CLASS_DECLARATION(Listener, Level, NULL) {
+    {&EV_Level_BotSetObjective,               &Level::EventBotSetObjective         },
     {&EV_Level_BotAddTacticalPoint,           &Level::EventBotAddTacticalPoint     },
     {&EV_Level_GetTime,                       &Level::GetTime                      },
     {&EV_Level_GetTotalSecrets,               &Level::GetTotalSecrets              },
@@ -2219,6 +2231,49 @@ void Level::EventSetBombPlantTeam(Event *ev)
     }
 
     dmManager.SetBombPlantTeam(plant_team);
+}
+
+void Level::EventBotSetObjective(Event *ev)
+{
+    const auto side = ev->GetConstString(1);
+    if (side != STRING_ALLIES && side != STRING_AXIS) {
+        ScriptError("bot_setobjective requires allies or axis");
+        return;
+    }
+    auto& order = botManager.getControllerManager().objectives[side == STRING_ALLIES ? TEAM_ALLIES : TEAM_AXIS];
+    const str name = ev->GetString(2);
+    if (name == "clear") {
+        order = {};
+        return;
+    }
+    BotObjective next;
+    if (name == "plant") {
+        next.task = BotTeam::Task::Plant;
+    } else if (name == "defuse") {
+        next.task = BotTeam::Task::Defuse;
+    } else if (name == "guard") {
+        next.task = BotTeam::Task::Guard;
+    } else if (name == "advance") {
+        next.task = BotTeam::Task::Advance;
+    } else if (name == "rescue") {
+        next.task = BotTeam::Task::Rescue;
+    }
+    if (ev->NumArgs() < 4 || next.task == BotTeam::Task::None) {
+        ScriptError("bot_setobjective requires plant, defuse, guard, advance or rescue and two points");
+        return;
+    }
+    next.stand = ev->GetVector(3);
+    next.look = ev->GetVector(4);
+    if (ev->NumArgs() >= 5) {
+        Entity *target = ev->GetEntity(5);
+        if (!target || target == world || target->IsSubclassOfPlayer() || next.task == BotTeam::Task::Guard) {
+            ScriptError("bot_setobjective requires a non-player use target for an interaction");
+            return;
+        }
+        next.usable = target;
+        next.requiresUse = true;
+    }
+    order = next;
 }
 
 void Level::EventBotAddTacticalPoint(Event *ev)

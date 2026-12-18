@@ -825,6 +825,7 @@ void G_ClientUserinfoChanged(gentity_t *ent, const char *u)
 
 void G_BotConnect(int clientNum, qboolean firstTime, const char *userinfo)
 {
+    botManager.getControllerManager().ForgetOpponent(clientNum);
     gclient_t *client;
     gentity_t *ent;
 
@@ -885,6 +886,7 @@ const char *G_ClientConnect(int clientNum, qboolean firstTime, qboolean differen
 
     // Added in OPM
     G_BotShift(clientNum);
+    botManager.getControllerManager().ForgetOpponent(clientNum);
 
     ent = &g_entities[clientNum];
 

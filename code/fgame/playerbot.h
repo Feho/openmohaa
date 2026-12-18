@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_attention.h"
 #include "playerbot_pace.h"
 #include "playerbot_tactics.h"
+#include "playerbot_team.h"
 #include "player.h"
 #include "navigate.h"
 #include "navigation_path.h"
@@ -363,7 +364,6 @@ struct BotEnemyState {
     Vector            lastAim  = vec_zero;
     Vector            oldPos   = vec_zero; // Previous known enemy position
     Vector            lastPos  = vec_zero; // Last known enemy position
-    Vector            deathPos = vec_zero; // Where enemy died (for avoidance)
     bool              headOnly = false;    // Only the head of the enemy is visible
 
     void reset()
@@ -530,6 +530,7 @@ enum class BotEngagementMode {
 enum class BotTacticalMode {
     None,
     Idle,
+    Objective,
     Overwatch,
     Sequence // Following a recorded sequence
 };
@@ -695,6 +696,7 @@ struct BotPerceptionSnapshot {
     bool  overwatchActive;
     bool  sequenceActive;
     bool  idleActive;
+    bool  objectiveActive;
     bool  moving;
     bool  anchorActive;
     float anchorDistSq;
@@ -784,6 +786,7 @@ struct BotTacticalIntent {
     bool               reload;
     BotMoveClearReason moveClearReason;
     bool               run;
+    bool               useObjective = false;
     bool               anchorActive;
     bool               anchorReturning;
     bool               lockPosition; // Prevent engagement movement from overwriting anchor travel or hold
@@ -806,6 +809,7 @@ struct BotTacticalIntent {
         reload              = false;
         moveClearReason     = BotMoveClearReason::None;
         run                 = true;
+        useObjective        = false;
         anchorActive        = false;
         anchorReturning     = false;
         lockPosition        = false;
@@ -873,12 +877,39 @@ struct BotResolvedCommand {
     }
 };
 
+struct BotObjective {
+    BotTeam::Task task = BotTeam::Task::None;
+    Vector stand = vec_zero;
+    Vector look = vec_zero;
+    SafePtr<Entity> usable;
+    bool requiresUse = false;
+};
+
+struct BotTeamState {
+    int side = TEAM_NONE;
+    int nextAllyCue = 0;
+    int nextUpdate = 0;
+    int lastReport = 0;
+    int retryAt = 0;
+    int deadline = 0;
+    int holdUntil = 0;
+    bool issued = false;
+    bool urgent = false;
+    bool authored = false;
+    BotObjective goal;
+};
+
 class BotController : public Listener
 {
 private:
     BotMovement  movement;
     BotRotation  rotation;
     BotBeliefMap beliefMap;
+    BotTeamState m_team;
+    void RefreshTeam();
+    void ReleaseObjective(int retry);
+    BotTacticalIntent ObjectiveIntent();
+    void ReserveRoute(const BotResolvedCommand& command);
 
     // Added in OPM
     //  Personality profile assigned at first spawn; kept for the lifetime of the bot.
@@ -1122,6 +1153,10 @@ public:
     void Init();
     void Cleanup();
     void ThinkControllers();
+    BotTeam::Board board;
+    std::array<BotObjective, TEAM_MAX> objectives;
+    void ForgetOpponent(int slot, Player *changedTeam = nullptr);
+    void EndMatch();
 
 private:
     Container<BotController *> controllers;

@@ -4,6 +4,7 @@
 
 #include "../corepp/vector.h"
 #include "../corepp/container.h"
+#include "playerbot_match_memory.h"
 
 class Player;
 class DM_Team;
@@ -11,8 +12,8 @@ class DM_Team;
 // Added in OPM
 //  Spatial belief map: a per-bot probability grid estimating where enemies
 //  are likely to be. Each zone stores a belief value (0.0-1.0) representing
-//  the estimated probability of enemy presence. Updated from events,
-//  sightings, and deaths; decays over time without reinforcement.
+//  the estimated probability of enemy presence. Events and sightings
+//  reinforce suspicion. Personal danger decays independently.
 
 struct BeliefZone {
     Vector centroid;
@@ -20,6 +21,7 @@ struct BeliefZone {
     bool   hasInvestigatePos;
     float  belief;
     int    lastUpdateTime;
+    int    reservedUntil = 0;
 };
 
 class BotBeliefMap
@@ -33,7 +35,7 @@ public:
     // maxBelief caps how far the event can raise a zone; it never lowers one that is already higher.
     void UpdateFromEvent(Vector pos, int iType, float fRangeFactor, float maxBelief = 1.0f);
     void UpdateFromSighting(Vector pos);
-    void UpdateFromDeath(Vector pos);
+    void UpdateFromReport(Vector pos);
     void SeedFromSpawnPoints(Player *player);
     void ClearZone(Vector pos);
     void ClearZonesVisibleFrom(Player *player, float fov);
@@ -46,6 +48,12 @@ public:
     Vector GetHighestBeliefDir(Vector myPos);
     Vector GetHighestBeliefPos(Vector myPos);
 
+    BotBeliefs::MatchMemory match;
+    float                   caution = 1;
+    void                    ReserveZone(Vector pos);
+    float                   PatrolCost(Vector from, Vector to) const;
+    float                   PatrolRisk(Vector from, Vector to) const;
+
     int                          GetZoneCount() const;
     const Container<BeliefZone>& GetZones() const;
 
@@ -55,7 +63,6 @@ private:
     int   FindZoneForPos(const Vector& pos) const;
     bool  ResolveInvestigatePos(const Vector& centroid, Vector& investigatePos) const;
     void  AddBelief(int zoneIndex, float amount, float maxBelief = 1.0f);
-    float GetDeathDecayRate() const;
 
     Container<BeliefZone> m_zones;
     bool                  m_bInitialized;

@@ -25,6 +25,34 @@ This sets how long the game should wait before spawning bots after loading a new
 
 There is no skill system yet, however some settings can be modified to alter bot difficulty:
 
+### Personal match memory
+
+Bots remember where they were hurt or killed for up to two minutes, including across respawns. Repeated danger lowers the patrol score for approaches through that area. The bot can still cross it. Seeing the same opponent in roughly the same place after a gap can bias running glances toward that direction when `g_bot_run_gaze` is enabled. These observations expire within a minute of the earlier sighting. Disconnects and team changes clear the affected opponent history.
+
+This works with capture off. Each bot keeps its own history in memory until match end. Nothing is written to the learning model. Set `g_bot_debug_reaction 2` briefly to log local risk at death, repeated sightings and match cleanup. A repeated sighting alone does not establish that the bot looked back.
+
+### Team coordination and map objectives
+
+In team modes, bots share approximate areas where they saw an enemy after a delay of 0.9–1.4 seconds plus the listener’s next update. Reports only influence suspicion. A bot can also cover the direction a visible teammate fires. Patrols favor destinations outside areas already claimed by teammates. Round play gives more weight to danger, especially for the last survivor. A team trailing in the final 45 seconds takes more risks. Free-for-all disables reports and route reservations.
+
+Objective, Tug of War and Liberation can use the current team compass marker. One bot per side can claim an objective approach. The bomb side and planted state inform planting, guarding and defusal. A marker permits approach and observation only. If the map provides no usable guidance, bots continue ordinary play.
+
+Map authors can register one task per side using `level bot_setobjective <team> <task> <stand> <look> [usable]`. Both vectors are world positions. Choose a reachable standing position and a point to face. Teams are `allies` and `axis`. The available tasks in debug number order are `plant` (1), `defuse` (2), `guard` (3), `advance` (4) and `rescue` (5). For example, a map script with a bomb trigger can assign these tasks when the bomb is armed.
+
+```text
+level bot_setobjective axis defuse local.stand local.look local.bomb_trigger
+level bot_setobjective allies guard local.cover local.entrance
+```
+
+Only supply an entity for an interaction. Guard takes no entity. The bot holds Use for up to ten seconds while the supplied entity is in the normal player Use area. The map script owns the result and should replace or clear the task when the objective changes.
+
+```text
+level bot_setobjective axis clear
+level bot_setobjective allies clear
+```
+
+Orders are scoped to this level. Direct bot script controls take priority. After release the bot evaluates the current task again. Use `g_bot_debug_reaction 2` briefly to see queued and received reports, assignments, arrivals and Use attempts. Check the map’s own trigger or objective state to confirm completion.
+
 ### `g_bot_style_seed`
 
 The default is `1`. The server uses this integer and the bot's name at first spawn to select a weighted profile and stable traits. Keep names, profile files and seed unchanged to repeat the selection across restarts. Bots with identical names share the same draws. Set `g_bot_profile_override` to force a profile. Its reaction and aim settings can change independently of the bot's initiative, caution and concentration.

@@ -115,10 +115,16 @@ The belief map is persistent bot memory for likely enemy presence.
 
 - Initialize it from map spawn bounds.
 - Seed it from enemy spawn points on spawn.
-- Update it from damage/noise/death events.
+- Update suspicion from sounds and sightings. Keep personal danger and repeated recognized sightings in `BotBeliefMap::match`. Score approaches and existing gaze rays only. Never sample an unseen attacker’s transform.
+- Preserve danger through respawn. Forget opponent habits on disconnect, slot assignment, relocation and team change. Close match memory at multiplayer intermission. Keep it out of team tactical memory and learning snapshots.
 - Decay and visibility clearing happen every frame.
 
 If you add new perception inputs, prefer feeding the belief map rather than adding separate one-off patrol heuristics.
+
+## Teams and objectives
+
+- `playerbot_team.*` owns delayed team reports, route claims, mode policy and objective intent. Publish only recognized visible contacts. Consume approximate reports as suspicion. Never share a target pointer or expose these records to learning. Disable coordination in FFA.
+- Keep claims short and release them at takeover, death and slot changes. Match the team compass selection in `Player`. Only a named interaction entity from `level bot_setobjective` may request autonomous objective Use. Require `Player::canUse(entity, true)`, preserve ordinary button processing and let the map script decide success. Preserve direct bot script controls and manual sequences.
 
 ## Stuck Detection and Zone Banning
 
