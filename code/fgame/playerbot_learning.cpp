@@ -61,6 +61,25 @@ namespace BotLearn
 
         void Stats(int weapon)
         {
+            for (const auto& [key, a] : active.aiming) {
+                if (!weapon || key.first == unsigned(weapon)) {
+                    gi.Printf(
+                        "botlearn: aim weapon %u band %u %s speed %.1f accel %.1f response %.0f lag %.0f "
+                        "scatter %.2f trigger %.2f burst %.0f pause %.0f ms\n",
+                        key.first,
+                        unsigned(key.second),
+                        a.Ready() ? "tracking" : "profile",
+                        a.speed.mean,
+                        a.acceleration.mean,
+                        a.response.mean,
+                        a.lag.mean,
+                        a.scatter.mean,
+                        a.trigger.mean,
+                        a.burst.mean,
+                        a.pause.mean
+                    );
+                }
+            }
             unsigned count   = 0;
             float    support = 0, confidence = 0, bots = 0, total = 0;
             for (auto& [key, b] : active.buckets) {

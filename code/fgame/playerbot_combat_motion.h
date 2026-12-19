@@ -50,7 +50,7 @@ namespace BotLearn
         int                 lastFrame = 0, progressAt = 0;
         float               progressX = 0, progressY = 0;
         int                 failedPeeks = 0;
-        bool                cover = false, burst = false;
+        bool                cover       = false;
         MotionRequest       Fail(int now);
 
     public:

@@ -54,6 +54,22 @@ namespace BotLearn
         }
     } // namespace
 
+    float Measurement::Blend(float fallback, float deviation) const
+    {
+        // Sparse measurements stay close to the individual bot's profile.
+        if (weight < 3) {
+            return fallback;
+        }
+        const float spread = std::min(.5f * mean, std::sqrt(variance));
+        return std::lerp(fallback, mean + deviation * spread, std::min(.85f, weight / (weight + 8.f)));
+    }
+
+    AimStats Model::AimFor(uint32_t weapon, float range) const
+    {
+        auto it = aiming.find(AimContext(weapon, range));
+        return it == aiming.end() ? AimStats {} : it->second;
+    }
+
     void Learner::Accumulate(const BotCapture::Window& window)
     {
         if (!window.session.key || window.session.source != BotCapture::Source::Human || !candidate.rules
@@ -63,6 +79,9 @@ namespace BotLearn
             return;
         }
         auto& session = sessions[window.session.key];
+        if (session.weight < 4096) {
+            LearnAim(window, session);
+        }
         if (session.weight < 4096 && session.places.Observe(window, candidate.places)) {
             ++accepted;
         }

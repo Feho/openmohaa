@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "g_local.h"
 #include "playerbot.h"
 #include "gamecvars.h"
+#include <algorithm>
 
 BotRotation::BotRotation()
 {
@@ -232,12 +233,17 @@ void BotRotation::AimAt(Vector vPos)
     SetTargetAngles(vTarget);
 }
 
-// Learned corrections already contain overshoot and tracking error.
-void BotRotation::TrackAngles(usercmd_t& botcmd, usereyes_t& eyes, const Vector& target)
+// Brake toward the current perceived target on each axis.
+void BotRotation::TrackAngles(
+    usercmd_t& botcmd, usereyes_t& eyes, const Vector& target, const BotLearn::AimStats& stats
+)
 {
+    const float profile      = std::clamp(m_fTurnSpeed * 45.f, 180.f, 540.f);
+    const float limit        = std::clamp(stats.speed.Blend(profile), 120.f, 540.f);
+    const float acceleration = std::clamp(stats.acceleration.Blend(limit * 10), 1200.f, 8000.f);
     Vector angles = m_vCurrentAng;
     for (int i = 0; i < 2; ++i) {
-        angles[i] = tracking[i].Advance(angles[i], target[i], level.frametime, m_fTurnSpeed);
+        angles[i] = tracking[i].Advance(angles[i], target[i], level.frametime, limit, acceleration);
     }
     angles[PITCH] = Q_clamp_float(angles[PITCH], -89.f, 89.f);
     SetExactAngles(botcmd, eyes, angles);

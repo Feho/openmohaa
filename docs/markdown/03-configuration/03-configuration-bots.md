@@ -268,7 +268,7 @@ During ordinary navigation bots choose their own patrol destinations. Human visi
 
 **Default**: `1`
 
-Set to `0` to make bots ignore the learned human model: gestures, aim corrections, patrol places and walking preferences. Change it at any time from the server console to compare both behaviors. A gesture already under way can take up to about two seconds to finish. Learning from human play continues and saved data is not changed. Use `botlearn freeze` to pause learning instead.
+Set to `0` to make bots ignore the learned human model: gestures, aim parameters, patrol places and walking preferences. Change it at any time from the server console to compare both behaviors. A gesture already under way can take up to about two seconds to finish. Learning from human play continues and saved data is not changed. Use `botlearn freeze` to pause learning instead.
 
 ### Running gaze and stationary looks
 
@@ -278,7 +278,13 @@ At a patrol stop, `g_bot_look_clips 1` (default) lets the bot use a stationary l
 
 ### Combat behavior
 
-Bots track a delayed sighting and preserve recognition for up to 350 ms of lost visibility. They stop automatic fire on sight loss and keep the last observed aim point for follow-through. A substantially closer visible threat can draw focus after a sampled response delay. With sufficient evidence, a bot can apply a human angular correction during acquisition, exposure or engagement. The controller skips its usual artificial scatter and overshoot during the correction. Weapon spread and firing cadence still apply. Sparse or incompatible data falls back to profile aim. With enough compatible human examples, bots can also strafe, crouch, lean, react to hits and pause between shots. A short move behind cover can lead to a peek and retreat. Bots check the route from their current position and abandon blocked steps. Script orders and grenade avoidance take priority.
+Bots preserve recognition for up to 350 ms of lost visibility. They stop automatic fire on sight loss and keep the last observed aim point for follow-through. A substantially closer visible threat can draw focus after a sampled response delay.
+
+The server learns turn speed, acceleration, time to first trigger press, tracking lag, aim scatter, trigger alignment, burst duration and pauses by weapon variant and distance. Range bands 1, 2 and 3 cover distances below 256, from 256 to below 1,024 and at least 1,024 game units. Each connection contributes up to 64 samples per measure and band for each weapon. Earlier snapshots retain their existing data and start with empty aim statistics. New human play supplies these measurements.
+
+The controller uses profile rotation until it has six weighted speed samples or eight weighted scatter samples in the current context. It then steers toward a delayed sighting, estimates lateral movement and brakes as it approaches the target. Each parameter blends with the bot profile according to the available evidence. Combat movement clips supply movement and posture only. Before requesting primary bullet fire, the bot checks both axes of the final view against the apparent size of the visible target. Weapon spread, cooldowns and friendly fire checks still apply.
+
+With enough compatible human examples, bots can also strafe, crouch, lean, react to hits and pause between shots. A short move behind cover can lead to a peek and retreat. Bots check the route from their current position and abandon blocked steps. Script orders and grenade avoidance take priority.
 
 After losing sight, a bot can watch the last visible opening, pursue the last known position, try a side route, relocate after damage or briefly back away and wait. These choices work without training data. A search lasts at most 3.5 seconds from the last sighting and allows one alternate route. Two failed cover cycles stop further peeks against the current focus. Bots investigating a sound keep walking within 320 units after the initial walk timer expires.
 
@@ -286,7 +292,7 @@ At `g_bot_debug_reaction 2`, search lines give the chosen action, side, whether 
 
 A learned reload or weapon change is a request. The game checks weapon state, ammunition and inventory. The recording identifies the starting gun, so a bot chooses an available alternative when switching. Unsupported weapons and missing movement examples keep the usual controller behavior.
 
-Use `g_bot_debug_reaction 1` for bot traits, focus changes, remaining reaction time and stress. Level `2` logs pace choices when evidence exists. Pace 0 uses ordinary behavior, 1 walks and 2 runs. Level `3` adds per-frame run input and observed horizontal speed on moving path frames. Level `2` also prints the gesture ID, target slot and angular correction on each learned aim frame. Motion lines show the gesture ID, forward and lateral displacement in the target frame and the equipment action number (0 for none, 10 for reload, 11 for switch). Return it to `0` after testing to limit console output.
+Use `g_bot_debug_reaction 1` for bot traits, focus changes, remaining reaction time and stress. Level `2` logs pace choices when evidence exists. Pace 0 uses ordinary behavior, 1 walks and 2 runs. Level `3` adds per-frame run input and observed horizontal speed on moving path frames. For primary bullet fire, level `2` logs the aim mode, target slot, horizontal and vertical errors and tolerances in degrees, and whether the controller allows fire. The engine can still reject the shot. Motion lines show the gesture ID, forward and lateral displacement in the target frame and the equipment action number (0 for none, 10 for reload, 11 for switch). Return it to `0` after testing to limit console output.
 
 ### Storage and administration
 
@@ -299,7 +305,7 @@ Run these commands at the **server console**. Client commands cannot administer 
 | Command | Effect |
 | --- | --- |
 | `botlearn status` | Show generation, rules key, collection state, bucket count, gesture count and payload bytes, snapshot bytes, accepted and skipped updates and write failures. |
-| `botlearn stats [weapon ID]` | Report weighted bucket entries, bot-opponent weight and mean effective support and confidence. Without a weapon filter, also show weighted walking and running counts, sessions, walk share and confidence. One action can update multiple buckets. Use the numeric weapon ID from the event trace. |
+| `botlearn stats [weapon ID]` | Report aim mode and mean measurements per weapon and range band, weighted bucket entries, bot-opponent weight and mean effective support and confidence. Aim speed uses degrees per second, acceleration uses degrees per second squared, scatter and trigger error use target half-widths, and times use milliseconds. Without a weapon filter, also show weighted walking and running counts, sessions, walk share and confidence. One action can update multiple buckets. Use the numeric weapon ID from the event trace. |
 | `botlearn profiles` | List supported aggregate styles. |
 | `botlearn freeze`, `botlearn resume` | Persist the collection policy across restarts. Freezing discards open windows and suspends automatic recording and publication. Resume starts fresh windows under the current capture mode. Manual takes remain available. |
 | `botlearn save`, `botlearn validate` | Merge a batch now or verify the active generation. |

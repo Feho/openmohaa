@@ -21,7 +21,8 @@ namespace BotLearn
 
     std::string Encode(const Model& model)
     {
-        if (model.places.size() > MaxPlaces || model.buckets.size() > MaxBuckets || model.styles.size() > MaxStyles) {
+        if (model.aiming.size() > MaxAimContexts || model.places.size() > MaxPlaces || model.buckets.size() > MaxBuckets
+            || model.styles.size() > MaxStyles) {
             return {};
         }
         Writer meta, rows, manifest;
@@ -56,7 +57,18 @@ namespace BotLearn
                 rows.Float(v);
             }
         }
-        Writer pace;
+        Writer aim;
+        for (auto [key, stats] : model.aiming) {
+            aim.Put(key.first, 4);
+            aim.Put(key.second, 1);
+            for (auto metric : stats.Fields()) {
+                aim.Float(metric->mean);
+                aim.Float(metric->weight);
+                aim.Float(metric->variance);
+            }
+        }
+        OutputSection aiming {10, uint32_t(model.aiming.size()), aim, true};
+        Writer        pace;
         for (const auto& p : model.pace) {
             pace.Float(p.walk);
             pace.Float(p.run);
@@ -65,7 +77,7 @@ namespace BotLearn
             pace.Put(p.sessions, 4);
         }
         OutputSection contexts {5, uint32_t(model.pace.size()), pace, true};
-        Writer spatial;
+        Writer        spatial;
         for (auto& [cell, p] : model.places) {
             spatial.Put(std::get<0>(cell), 8);
             for (float v : {p.spot.x, p.spot.y, p.spot.z}) {
@@ -94,11 +106,11 @@ namespace BotLearn
                 ModelKind,
                 {
                     metadata, contexts, {6, 1, library},
-                      distributions, cells, info
+                      distributions, cells, info, aiming
             }
             );
         }
-        return WriteContainer(ModelKind, {metadata, contexts, distributions, cells, info});
+        return WriteContainer(ModelKind, {metadata, contexts, distributions, cells, info, aiming});
     }
 
     bool Decode(std::string_view bytes, uint64_t rules, Model& result)
@@ -106,7 +118,7 @@ namespace BotLearn
         Sections sections {};
         if (!rules
             || !OpenContainer(
-                bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, (1 << 5) | (1 << 6) | (1 << 8)
+                bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10)
             )
             || sections[1].count != 1 || sections[9].count != 1 || sections[7].count > MaxBuckets) {
             return false;
@@ -118,6 +130,30 @@ namespace BotLearn
         Model model;
         if (sections[6].bytes.data() && (sections[6].count != 1 || !model.gestures.Decode(sections[6].bytes, rules))) {
             return false;
+        }
+        if (sections[10].bytes.data()) {
+            Reader aim {sections[10].bytes};
+            if (sections[10].count > MaxAimContexts) {
+                return false;
+            }
+            for (unsigned i = 0; i < sections[10].count; ++i) {
+                AimKey key {aim.Get(4), aim.Get(1)};
+                if (!key.first || !key.second || key.second > 3 || model.aiming.contains(key)) {
+                    return false;
+                }
+                for (auto metric : model.aiming[key].Fields()) {
+                    metric->mean     = aim.Float();
+                    metric->weight   = aim.Float();
+                    metric->variance = aim.Float();
+                    if (!Valid(metric->variance) || !Valid(metric->mean) || metric->mean > 8000
+                        || !Valid(metric->weight) || metric->weight > 512) {
+                        return false;
+                    }
+                }
+            }
+            if (!aim.Done()) {
+                return false;
+            }
         }
         if (sections[5].bytes.data()) {
             Reader pace {sections[5].bytes};

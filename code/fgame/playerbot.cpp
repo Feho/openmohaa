@@ -771,12 +771,22 @@ bool BotController::AdvancePassiveSpotAwareness(Sentient *sent, float rate)
     return m_combat.spotAwareness >= m_profile.spotAwarenessThreshold;
 }
 
-int BotController::CombatReactionDelay(bool surprise, bool competing)
+int BotController::CombatReactionDelay(bool surprise, bool competing, Sentient *seen)
 {
     const int minimum = Q_max(0, int(m_profile.reactionMinDelay * 1000));
     const int random  = Q_max(0, int(m_profile.reactionRandomDelay * 1000));
-    return minimum + (random ? int(BotRandom(float(random))) : 0)
-         + m_attention.Hesitation(level.inttime, surprise, competing);
+    int       delay   = minimum + (random ? int(BotRandom(float(random))) : 0);
+    if (seen) {
+        if (auto weapon = controlledEnt->GetActiveWeapon(WEAPON_MAIN)) {
+            auto stats = BotLearn::Active().AimFor(
+                BotCapture::WeaponVariant(weapon), (seen->centroid - controlledEnt->EyePosition()).length()
+            );
+            if (stats.response.weight >= 3) {
+                delay = int(std::clamp(stats.response.Blend(delay, BotRandom(2.f) - 1), 80.f, 650.f));
+            }
+        }
+    }
+    return delay + m_attention.Hesitation(level.inttime, surprise, competing);
 }
 
 // Added in OPM
@@ -851,7 +861,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
     };
     if (visibility != BotEnemyVisibility::None && !m_enemy.visible
         && !BotLearn::Reaction::Recognized(now, m_combat.lastSeenTime)) {
-        m_combat.reaction.Begin(now, CombatReactionDelay(surprised(current), false));
+        m_combat.reaction.Begin(now, CombatReactionDelay(surprised(current), false, current));
     }
 
     // Recheck the focus every frame. Stagger scans for a nearer competing threat.
@@ -917,7 +927,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
                     candidate,
                     noticed,
                     now,
-                    [&] { return CombatReactionDelay(surprised(candidate), true); },
+                    [&] { return CombatReactionDelay(surprised(candidate), true, candidate); },
                     m_combat.reaction
                 )) {
                 if (!switching
@@ -925,7 +935,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
                     if (candidate == m_reaction.damageSource && now - m_reaction.damageTime < 1000) {
                         m_combat.reaction = m_reaction.damageReaction;
                     } else {
-                        m_combat.reaction.Begin(noticed, CombatReactionDelay(surprised(candidate), false));
+                        m_combat.reaction.Begin(noticed, CombatReactionDelay(surprised(candidate), false, candidate));
                     }
                 }
                 best       = candidate;
@@ -943,7 +953,6 @@ BotMoveClearReason BotController::RefreshAttackState(void)
             m_combat.aimOffset = m_combat.aimOffsetTarget = vec_zero;
             m_combat.aimRaise = m_combat.aimRaiseTarget = 0;
             m_combat.motion.ResetPeeks();
-            m_combat.lastBurstTime = m_combat.continuousFireTime = 0;
             if (g_bot_debug_reaction->integer) {
                 gi.Printf(
                     "BOT %d focus %d, reaction remaining %d ms stress %.2f\n",
@@ -1391,25 +1400,38 @@ void BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
         return;
     }
 
-    const int         lag = Q_clamp_int(int(m_profile.reactionMinDelay * 400), 50, 150) + m_attention.TrackingLag(now);
-    BotCapture::Point point {target.x, target.y, target.z};
-    if (m_enemy.visible) {
-        point = m_combat.aim.Observe(now, point, m_enemy.headOnly, lag);
-    }
-    intent.aimType    = BotAimDirective::AimAtPoint;
-    intent.aimTarget  = Vector(point.x, point.y, point.z);
     const auto& model = BotLearn::Active();
-    if (!model.gestures.Count() && model.buckets.empty()) {
+    auto&       aim     = m_combat.aim;
+    const auto  variant = BotCapture::WeaponVariant(weapon);
+    const float range   = (target - controlledEnt->EyePosition()).length();
+    aim.Configure(model, variant, range);
+    const int         baseline = Q_clamp_int(int(m_profile.reactionMinDelay * 400), 50, 150);
+    const int         lag = int(std::clamp(aim.stats.lag.Blend(baseline), 30.f, 150.f)) + m_attention.TrackingLag(now);
+    BotCapture::Point point {target.x, target.y, target.z};
+    // The profile rotation already lags behind a moving target.
+    if (m_enemy.visible && aim.stats.Ready()) {
+        point = aim.Observe(now, point, m_enemy.headOnly, lag);
+    }
+    intent.aimType   = BotAimDirective::AimAtPoint;
+    intent.aimTarget = Vector(point.x, point.y, point.z);
+    Vector delta     = intent.aimTarget - controlledEnt->EyePosition();
+    Vector angles    = delta.toAngles();
+    if (m_enemy.visible && aim.stats.Ready()) {
+        auto [yaw, pitch]  = aim.Drift(now, level.frametime, m_combat.aimSeed);
+        const float width  = m_enemy.headOnly ? 7.f : (m_enemy.enemy->maxs.x - m_enemy.enemy->mins.x) * .5f;
+        const float radius = std::min(3.f, BotLearn::Radius(width, range)) * m_profile.aimSpreadMult;
+        intent.aimType     = BotAimDirective::TrackAngles;
+        intent.aimAngles   = angles + Vector(pitch * radius, yaw * radius, 0);
+    }
+    if (!allowMotion) {
         return;
     }
-    Vector          delta  = intent.aimTarget - controlledEnt->EyePosition();
-    Vector          angles = delta.toAngles();
     BotLearn::Query query;
     query.rules      = model.rules;
     query.target     = true;
     query.key.family = weapon->GetWeaponClass();
 
-    query.weapon    = BotCapture::WeaponVariant(weapon);
+    query.weapon    = variant;
     query.minimumMs = 400;
     query.stance    = controlledEnt->maxs.z <= PRONE_MAXS_Z ? 2 : controlledEnt->maxs.z <= CROUCH_RUN_MAXS_Z ? 1 : 0;
     auto& f         = query.features;
@@ -1425,72 +1447,45 @@ void BotController::AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, co
         f.ammo = ammo;
         f.known |= BotLearn::Features::Ammo;
     }
-    if (allowMotion) {
-        auto&                 motion = m_combat.motion;
-        const float           basis  = motion.Basis(angles[YAW]);
-        const auto            origin = controlledEnt->origin;
-        BotLearn::MotionFrame frame {
-            now,
-            level.intframetime,
-            origin.x,
-            origin.y,
-            angles[YAW],
-            controlledEnt->GetViewAngles()[YAW],
-            sv_runspeed->value,
-            m_enemy.visible,
-            m_reaction.damageTime >= 0 && m_reaction.damageAt < 0 && now - m_reaction.damageTime < 650,
-            m_posture.Current(now),
-            m_posture.Leaning(now)
-        };
-        auto sight = [&](const BotLearn::Step& offset)
-        {
-            Vector forward, right;
-            Vector(0, basis, 0).AngleVectors(&forward, &right);
-            Vector eye = controlledEnt->EyePosition() + forward * offset.along + right * offset.lateral;
-            auto hit = G_Trace(eye, vec_zero, vec_zero, intent.aimTarget, controlledEnt, MASK_SOLID, false, "BotPeek");
-            return !hit.startsolid && hit.fraction == 1;
-        };
-        intent.motion = motion.Advance(
-            model, query, frame, m_combat.aimSeed, BotLearn::CheckRoute(*controlledEnt, movement, basis), sight
-        );
-        if (intent.motion.id) {
-            m_combat.aim.ReleaseCorrection();
-            auto& step = intent.motion.step;
-            if (m_enemy.visible) {
-                intent.aimType   = BotAimDirective::TrackAngles;
-                intent.aimAngles = angles + Vector(m_enemy.headOnly ? 0.f : step.pitch, step.yaw, 0);
-            }
-            if (g_bot_debug_reaction->integer >= 2) {
-                gi.Printf(
-                    "BOT %d motion gesture %u step %.1f %.1f equipment %d\n",
-                    controlledEnt->entnum,
-                    intent.motion.id,
-                    step.along,
-                    step.lateral,
-                    int(intent.motion.equipment)
-                );
-            }
-            return;
+    auto&                 motion = m_combat.motion;
+    const float           basis  = motion.Basis(angles[YAW]);
+    const auto            origin = controlledEnt->origin;
+    BotLearn::MotionFrame frame {
+        now,
+        level.intframetime,
+        origin.x,
+        origin.y,
+        angles[YAW],
+        controlledEnt->GetViewAngles()[YAW],
+        sv_runspeed->value,
+        m_enemy.visible,
+        m_reaction.damageTime >= 0 && m_reaction.damageAt < 0 && now - m_reaction.damageTime < 650,
+        m_posture.Current(now),
+        m_posture.Leaning(now)
+    };
+    auto sight = [&](const BotLearn::Step& offset)
+    {
+        Vector forward, right;
+        Vector(0, basis, 0).AngleVectors(&forward, &right);
+        Vector eye = controlledEnt->EyePosition() + forward * offset.along + right * offset.lateral;
+        auto   hit = G_Trace(eye, vec_zero, vec_zero, intent.aimTarget, controlledEnt, MASK_SOLID, false, "BotPeek");
+        return !hit.startsolid && hit.fraction == 1;
+    };
+    intent.motion = motion.Advance(
+        model, query, frame, m_combat.aimSeed, BotLearn::CheckRoute(*controlledEnt, movement, basis), sight
+    );
+    if (intent.motion.id) {
+        auto& step = intent.motion.step;
+        if (g_bot_debug_reaction->integer >= 2) {
+            gi.Printf(
+                "BOT %d motion gesture %u step %.1f %.1f equipment %d\n",
+                controlledEnt->entnum,
+                intent.motion.id,
+                step.along,
+                step.lateral,
+                int(intent.motion.equipment)
+            );
         }
-    }
-    if (!m_enemy.visible) {
-        return;
-    }
-    auto correction = m_combat.aim.Advance(model, query, now, m_combat.aimSeed, m_combat.reaction);
-    if (!correction) {
-        return;
-    }
-    intent.aimType   = BotAimDirective::TrackAngles;
-    intent.aimAngles = angles + Vector(correction->pitch, correction->yaw, 0);
-    if (g_bot_debug_reaction->integer >= 2) {
-        gi.Printf(
-            "BOT %d aim gesture %u target %d residual %.1f %.1f\n",
-            controlledEnt->entnum,
-            correction->id,
-            m_enemy.enemy->entnum,
-            correction->yaw,
-            correction->pitch
-        );
     }
 }
 
@@ -1523,7 +1518,6 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         float   fDistanceSquared = 0.0f;
         Weapon *pWeap            = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
         bool    bNoMove          = false;
-        bool    bFiring          = false;
         bool    posture          = false;
 
         intent.attackLeft = intent.attackRight = BotButtonAction::Clear;
@@ -1577,18 +1571,14 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                 return intent;
             }
             AdvanceCombatAim(intent, pWeap, m_enemy.lastAim, allowMotion);
+            // Coarse facing for movement and melee. Validate bullet alignment
+            // against the final view in ExecuteResolvedCommand.
             bCanAttack = m_combat.reaction.Ready(level.inttime) && !m_scriptControl.hasLookTarget
                       && GetHorizontalViewOffset(m_enemy.lastAim) < 30;
 
             if (bCanAttack) {
-                const int fireDelay                    = pWeap->FireDelay(FIRE_PRIMARY) * 1000;
                 float     fSecondaryBulletRange        = pWeap->GetBulletRange(FIRE_SECONDARY);
                 float     fSecondaryBulletRangeSquared = fSecondaryBulletRange * fSecondaryBulletRange;
-                const int maxcontinuousFireTime = fireDelay + m_profile.continuousFireMinTime * 1000
-                                                + BotRandom(m_profile.continuousFireRandomTime * 1000.0f);
-                const int maxBurstTime =
-                    fireDelay + m_profile.burstMinTime * 1000 + BotRandom(m_profile.burstRandomDelay * 1000.0f);
-
                 if (pWeap->GetMaxFireMovement() < 1 && pWeap->HasAmmoInClip(FIRE_PRIMARY)) {
                     float length = controlledEnt->velocity.length();
                     if ((length / sv_runspeed->value) > pWeap->GetMaxFireMovementMult()) {
@@ -1627,7 +1617,6 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                             intent.attackRight = BotButtonAction::Clear;
                             controlledEnt->ZoomOff();
                         } else {
-                            bFiring           = true;
                             intent.attackLeft = BotButtonAction::Toggle;
                             if (pWeap->GetZoom()) {
                                 intent.attackRight =
@@ -1635,28 +1624,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                             }
                         }
                     } else {
-                        bFiring           = true;
                         intent.attackLeft = BotButtonAction::Hold;
-                    }
-                }
-
-                if (m_combat.lastBurstTime) {
-                    if (level.inttime > m_combat.lastBurstTime + maxBurstTime) {
-                        m_combat.lastBurstTime      = 0;
-                        m_combat.continuousFireTime = 0;
-                    } else {
-                        intent.attackLeft = BotButtonAction::Clear;
-                    }
-                } else {
-                    if (bFiring) {
-                        m_combat.continuousFireTime += level.intframetime;
-                    } else {
-                        m_combat.continuousFireTime = 0;
-                    }
-
-                    if (!m_combat.lastBurstTime && m_combat.continuousFireTime > maxcontinuousFireTime) {
-                        m_combat.lastBurstTime      = level.inttime;
-                        m_combat.continuousFireTime = 0;
                     }
                 }
 
@@ -3648,7 +3616,7 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         rotation.SetTargetAngles(command.aimAngles);
         break;
     case BotAimDirective::TrackAngles:
-        rotation.TrackAngles(m_botCmd, m_botEyes, command.aimAngles);
+        rotation.TrackAngles(m_botCmd, m_botEyes, command.aimAngles, m_combat.aim.stats);
         break;
     case BotAimDirective::PlayAngles:
         rotation.ApplyAngles(m_botCmd, m_botEyes, command.aimAngles);
@@ -3750,11 +3718,57 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
 
     // Test the final view, including any script override, before passing fire to the engine.
     bool blocked = command.visibleEnemy && command.updatedLastFireTime && FriendlyInLineOfFire();
+    auto *weapon  = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
     if (command.motion.id && command.updatedLastFireTime) {
-        auto *weapon = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
-        blocked      = !command.motion.AllowsFire(
+        blocked = !command.motion.AllowsFire(
             command.visibleEnemy, blocked, weapon && weapon->ReadyToFire(FIRE_PRIMARY, false)
         );
+    }
+    if (!blocked && command.visibleEnemy && m_enemy.enemy && command.updatedLastFireTime && weapon
+        && !m_scriptControl.primaryFire
+        && (command.attackLeft == BotButtonAction::Hold || command.attackLeft == BotButtonAction::Toggle)) {
+        auto& aim   = m_combat.aim;
+        auto& burst = aim.burst;
+        blocked     = level.inttime < burst.resume;
+        if (weapon->GetFireType(FIRE_PRIMARY) == FT_BULLET || weapon->GetFireType(FIRE_PRIMARY) == FT_FAKEBULLET) {
+            Vector      delta     = m_enemy.lastAim - controlledEnt->EyePosition();
+            Vector      target    = delta.toAngles();
+            Vector      size      = m_enemy.enemy->maxs - m_enemy.enemy->mins;
+            const float width     = BotLearn::Radius(m_enemy.headOnly ? 7.f : size.x * .5f, delta.lengthXY());
+            const float height    = BotLearn::Radius(m_enemy.headOnly ? 7.f : size.z * .42f, delta.length());
+            const float tolerance = std::clamp(aim.stats.trigger.Blend(.65f) + .4f, .8f, 1.25f);
+            const float yaw       = AngleSubtract(target[YAW], m_botEyes.angles[YAW]);
+            const float pitch     = AngleSubtract(target[PITCH], m_botEyes.angles[PITCH]);
+            blocked |= !BotLearn::Aligned(yaw, pitch, width, height, tolerance);
+            if (g_bot_debug_reaction->integer >= 2) {
+                gi.Printf(
+                    "BOT %d aim %s target %d error %.2f %.2f allowed %.2f %.2f fire %d\n",
+                    controlledEnt->entnum,
+                    aim.stats.Ready() ? "tracking" : "profile",
+                    m_enemy.enemy->entnum,
+                    yaw,
+                    pitch,
+                    width * tolerance,
+                    height * tolerance,
+                    int(!blocked)
+                );
+            }
+        }
+        if (!blocked) {
+            const int delay    = weapon->FireDelay(FIRE_PRIMARY) * 1000;
+            int       duration = burst.remaining;
+            if (!duration) {
+                const float baseline =
+                    delay + 1000 * (m_profile.continuousFireMinTime + BotRandom(m_profile.continuousFireRandomTime));
+                duration = std::max(delay, int(aim.stats.burst.Blend(baseline, BotRandom(2.f) - 1)));
+            }
+            int pause = 0;
+            if (duration <= level.intframetime) {
+                const float baseline = delay + 1000 * (m_profile.burstMinTime + BotRandom(m_profile.burstRandomDelay));
+                pause                = int(aim.stats.pause.Blend(baseline, BotRandom(2.f) - 1));
+            }
+            burst.Fired(level.inttime, level.intframetime, duration, pause);
+        }
     }
     ApplyButtonAction(
         BUTTON_ATTACKLEFT, blocked && !m_scriptControl.primaryFire ? BotButtonAction::Clear : command.attackLeft

@@ -98,8 +98,8 @@ static void Interruptions()
         Fixture f(Action::Strafe);
         CHECK(f.Tick(0).id);
         auto moving = f.Tick(50);
-        CHECK(moving.id && moving.step.lateral * moving.step.yaw > 0 && moving.step.lean * moving.step.lateral > 0);
-        CHECK(moving.step.held == (moving.step.lateral > 0 ? 33 : 17));
+        CHECK(moving.id && !moving.step.yaw && !moving.step.pitch && moving.step.lean * moving.step.lateral > 0);
+        CHECK(moving.step.held == (moving.step.lateral > 0 ? 32 : 16));
         auto released = f.Tick(100, control);
         CHECK(!released.id && !released.step.held && !released.step.lateral && !f.motion.Active());
         CHECK(!f.Tick(150).id);
@@ -135,14 +135,14 @@ static void Equipment()
         CHECK(swap.Tick(50).equipment == Action::None);
     }
     Fixture fire(Action::Fire);
-    CHECK(!fire.Tick(0).AllowsFire(true, false, true));
+    CHECK(fire.Tick(0).AllowsFire(true, false, true));
     auto press = fire.Tick(50);
     CHECK(press.AllowsFire(true, false, true));
     CHECK(!press.AllowsFire(true, true, true)); // friendly crossing
     CHECK(!press.AllowsFire(false, false, true));
     CHECK(!fire.Tick(100).AllowsFire(true, false, false)); // engine cooldown
-    CHECK(!fire.Tick(150).AllowsFire(true, false, true));
-    CHECK(!fire.Tick(200).AllowsFire(true, false, true));
+    CHECK(fire.Tick(150).AllowsFire(true, false, true));
+    CHECK(fire.Tick(200).AllowsFire(true, false, true));
 }
 
 static void Cover(bool obstructed)

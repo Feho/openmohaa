@@ -1,5 +1,4 @@
 #include "playerbot_combat_aim.h"
-#include "playerbot_combat_model.h"
 #include <algorithm>
 #include <cmath>
 
@@ -7,38 +6,90 @@ namespace BotLearn
 {
     void Reaction::Begin(int noticed, int delay)
     {
-        triggerSampled = false;
-        turnAt         = noticed + std::min(150, delay / 2);
-        fireAt         = noticed + delay;
+        turnAt = noticed + std::min(150, delay / 2);
+        fireAt = noticed + delay;
     }
 
-    float Axis::Advance(float current, float target, float dt, float turnSpeed)
+    float Axis::Advance(float current, float target, float dt, float limit, float acceleration)
     {
         if (!(dt > 0)) {
             return current;
         }
-        dt                       = std::min(dt, .1f);
-        const float error        = std::remainder(target - current, 360.f);
-        const float limit        = std::clamp(turnSpeed * 45.f, 180.f, 540.f);
-        const float acceleration = limit * 10;
-        const float brake        = std::sqrt(2 * acceleration * std::abs(error));
-        float       desired      = std::clamp(error / dt, -std::min(limit, brake), std::min(limit, brake));
-        speed += std::clamp(desired - speed, -acceleration * dt, acceleration * dt);
+        dt                = std::min(dt, .1f);
+        const float error = std::remainder(target - current, 360.f);
+        // Discrete braking distance. With n frames to stop, travel is
+        // dt * (n * speed - acceleration * dt * n * (n-1) / 2).
+        const float step     = acceleration * dt;
+        const float distance = std::abs(error) / dt;
+        const float n        = std::max(1.f, std::ceil(std::sqrt(.25f + 2 * distance / step) - .5f));
+        const float brake    = distance / n + step * (n - 1) * .5f;
+        const float desired  = std::copysign(std::min(limit, brake), error);
+        speed += std::clamp(desired - speed, -step, step);
         return std::remainder(current + speed * dt, 360.f);
+    }
+
+    float Radius(float extent, float range)
+    {
+        return std::atan2(std::max(1.f, extent), std::max(1.f, range)) * 57.29578f;
+    }
+
+    bool Aligned(float yawError, float pitchError, float width, float height, float tolerance)
+    {
+        return std::abs(std::remainder(yawError, 360.f)) <= width * tolerance
+            && std::abs(std::remainder(pitchError, 360.f)) <= height * tolerance;
+    }
+
+    void Burst::Fired(int now, int dt, int duration, int pause)
+    {
+        if (!remaining) {
+            remaining = duration;
+        }
+        remaining = std::max(0, remaining - dt);
+        if (!remaining) {
+            resume = now + dt + pause;
+        }
     }
 
     void Aim::Interrupt()
     {
-        plan.reset();
-        count  = 0;
-        weapon = 0;
-        edges.clear();
+        *this = {};
+    }
+
+    void Aim::Configure(const Model& model, uint32_t variant, float range)
+    {
+        if (variant != weapon) {
+            Interrupt();
+            weapon = variant;
+        }
+        stats = model.AimFor(variant, range);
+    }
+
+    std::pair<float, float> Aim::Drift(int now, float dt, uint32_t& seed)
+    {
+        // Smooth a small bias in fractions of the apparent target radius.
+        if (now >= nextDrift) {
+            auto draw = [&]()
+            {
+                seed = 1664525u * seed + 1013904223u;
+                return float(seed >> 8) / 8388608.f - 1.f;
+            };
+            nextDrift = now + 250;
+            toYaw     = draw();
+            toPitch   = draw();
+        }
+        float blend = 1 - std::exp(-10 * dt);
+        yaw += (toYaw - yaw) * blend;
+        pitch += (toPitch - pitch) * blend;
+        float scale = std::clamp(stats.scatter.Blend(.25f) * 2, .1f, 1.15f);
+        return {yaw * scale, head ? 0.f : pitch * scale * .6f};
     }
 
     BotCapture::Point Aim::Observe(int now, BotCapture::Point point, bool headOnly, int lag)
     {
         if (headOnly != head || (count && now - history[count - 1].time > 200)) {
-            Interrupt();
+            count = 0;
+            burst = {};
+            yaw = pitch = 0;
         }
         head = headOnly;
         if (count == history.size()) {
@@ -50,76 +101,30 @@ namespace BotLearn
         while (i && history[i].time > now - lag) {
             --i;
         }
-        return history[i].point;
-    }
-
-    std::optional<Correction> Aim::Advance(const Model& model, Query q, int now, uint32_t& seed, Reaction& reaction)
-    {
-        if (!count || history[count - 1].time != now || !q.target || !q.weapon || model.rules != q.rules) {
-            Interrupt();
-            return {};
-        }
-        if (weapon != q.weapon || (plan && q.stance != plan->gesture.steps.front().stance)) {
-            plan.reset();
-            weapon = q.weapon;
-        }
-        if (!plan && now >= nextQuery && model.gestures.Count()) {
-            nextQuery = now + 150;
-            auto draw = [&]()
-            {
-                seed = 1664525u * seed + 1013904223u;
-                return float(seed >> 8) / 16777216.f;
+        auto pointAtLag = history[i].point;
+        if (i + 1 < count && history[i].time < now - lag) {
+            const auto& a = history[i];
+            const auto& b = history[i + 1];
+            float       t = float(now - lag - a.time) / (b.time - a.time);
+            pointAtLag    = {
+                std::lerp(a.point.x, b.point.x, t),
+                std::lerp(a.point.y, b.point.y, t),
+                std::lerp(a.point.z, b.point.z, t)
             };
-            Key key;
-            key.family = q.key.family;
-            key.weapon = q.weapon;
-            key.phase  = q.key.phase;
-            key.range  = q.features.range < 256 ? 1 : q.features.range < 1024 ? 2 : 3;
-            float gate = draw();
-            // Only view angles are used, so any action with a fitting example will do.
-            q.key.action = model.SampleTransition(key, gate, draw(), ~0u, model.gestures.Usable(q));
-            if (q.key.action == Action::None) {
-                return {};
-            }
-            q.lastId = previous;
-            // Only consume angles and relative timing. No recorded route, stance or button is executed.
-            plan = model.gestures.Adapt(
-                q,
-                seed,
-                [&](const Step& a, const Step& b, bool)
-                {
-                    return std::abs(std::remainder(a.yaw + q.features.bearing, 360.f)) <= 30 && std::abs(b.pitch) <= 25
-                        && std::abs(a.pitch) <= 25 && std::abs(b.yaw) <= 45;
-                }
-            );
-            if (!plan) {
-                return {};
-            }
-            started  = now;
-            previous = plan->gesture.id;
-            // A measured trigger edge can extend the initial gate, never restart an elapsed one.
-            if (!reaction.Ready(now) && !reaction.triggerSampled) {
-                reaction.triggerSampled = true;
-                for (const auto& step : plan->gesture.steps) {
-                    if (step.pressed & 1u) {
-                        reaction.fireAt = std::max(reaction.fireAt, reaction.turnAt + std::min(400, int(step.ms)));
-                        break;
-                    }
-                }
+        }
+        // Extrapolate only from perceived history. Constant lateral motion is
+        // predictable, but direction changes still incur the tracking delay.
+        if (stats.Ready() && i && lag > 0) {
+            const auto& a  = history[i - 1];
+            const auto& b  = history[i];
+            float       dt = b.time - a.time;
+            float       dx = b.point.x - a.point.x, dy = b.point.y - a.point.y;
+            if (dt > 0 && std::hypot(dx, dy) <= .5f * dt) {
+                float t = std::min(lag, 150) / dt;
+                pointAtLag.x += t * dx;
+                pointAtLag.y += t * dy;
             }
         }
-        if (!plan) {
-            return {};
-        }
-        auto step = plan->Advance(now - started, edges);
-        if (!step) {
-            plan.reset();
-            return {};
-        }
-        Correction result {step->yaw, head ? 0.f : step->pitch, previous};
-        if (plan->next == plan->gesture.steps.size()) {
-            plan.reset();
-        }
-        return result;
+        return pointAtLag;
     }
 } // namespace BotLearn

@@ -261,7 +261,7 @@ public:
 
     void SetControlledEntity(Player *newEntity);
 
-    void          TrackAngles(usercmd_t& botcmd, usereyes_t& eyes, const Vector& target);
+    void TrackAngles(usercmd_t& botcmd, usereyes_t& eyes, const Vector& target, const BotLearn::AimStats& stats);
     void          TurnThink(usercmd_t& botcmd, usereyes_t& eyeinfo);
     void          SetTargetAngles(Vector vAngles);
     void          AimAt(Vector vPos);
@@ -326,7 +326,6 @@ public:
 struct BotCombatState {
     int    attackTime           = 0;        // When attack state should expire
     int    attackStopAimTime    = 0;        // When to stop aiming at last known position
-    int    lastBurstTime        = 0;        // When last burst fire pause started
     int    lastSeenTime         = 0;        // When enemy was last seen
     BotLearn::Reaction                        reaction;
     BotLearn::Motion                          motion;
@@ -334,7 +333,6 @@ struct BotCombatState {
     BotLearn::PendingFocus<SafePtr<Sentient>> challenger;
     int                                       spotSince = 0, nextScan = 0;
     uint32_t                                  aimSeed              = 1;
-    int    continuousFireTime   = 0;        // How long we've been firing continuously
     int    lastWeaponSwitchTime = 0;        // When last weapon switch was attempted
     Vector aimOffset            = vec_zero; // Current aim offset from target center
     Vector aimOffsetTarget      = vec_zero; // Target aim offset (lerped toward)
@@ -993,7 +991,7 @@ private:
     const char *GetHazardModeName(BotHazardMode mode) const;
     const char *GetMoveClearReasonName(BotMoveClearReason reason) const;
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
-    int         CombatReactionDelay(bool surprise, bool competing);
+    int         CombatReactionDelay(bool surprise, bool competing, Sentient *seen = nullptr);
     bool        FriendlyInLineOfFire() const;
     void        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(BotTactics::Action action, int side);

@@ -1,14 +1,12 @@
 #pragma once
-#include "playerbot_combat_clips.h"
+#include "playerbot_combat_model.h"
 
 namespace BotLearn
 {
-    struct Model;
 
     // One clock per perceived threat. Time spent spotting counts toward both deadlines.
     struct Reaction {
         int  turnAt = 0, fireAt = 0;
-        bool triggerSampled = false;
         void Begin(int noticed, int delay);
 
         bool Ready(int now) const { return now >= fireAt; }
@@ -44,12 +42,16 @@ namespace BotLearn
 
     struct Axis {
         float speed = 0;
-        float Advance(float current, float target, float dt, float turnSpeed);
+        float Advance(float current, float target, float dt, float limit, float acceleration);
     };
 
-    struct Correction {
-        float    yaw = 0, pitch = 0;
-        uint32_t id = 0;
+    // Angular radii of the visible target, in degrees.
+    float Radius(float extent, float range);
+    bool  Aligned(float yawError, float pitchError, float width, float height, float tolerance);
+
+    struct Burst {
+        int  remaining = 0, resume = 0;
+        void Fired(int now, int dt, int duration, int pause);
     };
 
     class Aim
@@ -62,15 +64,16 @@ namespace BotLearn
         std::array<Sample, 12> history {};
         size_t                 count     = 0;
         bool                   head      = false;
-        int                    nextQuery = 0, started = 0;
-        uint32_t               previous = 0, weapon = 0;
-        std::optional<Plan>    plan;
-        std::vector<Step>      edges;
+        int                    nextDrift = 0;
+        float                  yaw = 0, pitch = 0, toYaw = 0, toPitch = 0;
+        uint32_t               weapon = 0;
 
     public:
-        void                      Interrupt();
-        void                      ReleaseCorrection() { plan.reset(); }
-        BotCapture::Point         Observe(int now, BotCapture::Point point, bool headOnly, int lag);
-        std::optional<Correction> Advance(const Model& model, Query q, int now, uint32_t& seed, Reaction& reaction);
+        AimStats                stats;
+        Burst                   burst;
+        void                    Interrupt();
+        void                    Configure(const Model& model, uint32_t variant, float range);
+        BotCapture::Point       Observe(int now, BotCapture::Point point, bool headOnly, int lag);
+        std::pair<float, float> Drift(int now, float dt, uint32_t& seed);
     };
 } // namespace BotLearn

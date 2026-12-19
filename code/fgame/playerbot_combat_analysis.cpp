@@ -6,6 +6,130 @@ namespace BotLearn
 {
     using namespace BotCapture;
 
+    void Learner::LearnAim(const Window& window, Session& session)
+    {
+        if (window.actors.empty() || window.actors.front() != Source::Human || window.records.size() > MaxRecords) {
+            return;
+        }
+
+        const Record *pose = nullptr, *contact = nullptr;
+        int           noticed = -1, pressed = -1, released = -1;
+        float         velocity = 0, previousBearing = 0;
+        bool          responded = false, haveVelocity = false;
+        for (const auto& r : window.records) {
+            if (r.source != 1 || r.time < 0) {
+                continue;
+            }
+            const auto& s   = r.state;
+            const int   now = r.time;
+            if (r.kind == Kind::Switch || r.kind == Kind::Death || r.kind == Kind::Reload
+                || (contact && (now < contact->time || now - contact->time > 200))) {
+                contact = nullptr;
+            }
+            // Only the owner of the ending edge contributes. Overlap is useful
+            // for reconstructing the start of a turn or a burst across windows.
+            auto add = [&](Measurement AimStats::*field, float value)
+            {
+                if (!r.owned || !contact || !pose || !pose->state.weapon || !std::isfinite(value) || value < 0) {
+                    return;
+                }
+                auto key = AimContext(pose->state.weapon, contact->cue.range);
+                if (candidate.aiming.size() >= MaxAimContexts && !candidate.aiming.contains(key)) {
+                    return;
+                }
+                float& used = (session.aimSamples[key].*field).weight;
+                if (used >= 64) {
+                    return;
+                }
+                ++used;
+                float weight =
+                    (window.incomplete ? .5f : 1.f) * (window.actors[contact->target - 1] == Source::Bot ? .5f : 1.f);
+                auto& metric         = candidate.aiming[key].*field;
+                metric.weight        = std::min(512.f, metric.weight + weight);
+                const float fraction = weight / metric.weight;
+                const float diff     = value - metric.mean;
+                metric.mean += diff * fraction;
+                metric.variance = (1 - fraction) * (metric.variance + fraction * diff * diff);
+                ++accepted;
+            };
+            if (r.kind == Kind::Contact) {
+                const auto& c = r.cue;
+                if (!pose || pose->time != now || r.relation != Relation::Enemy || !r.target
+                    || r.target > window.actors.size() || !(c.visible & c.checked) || !(c.range > 0 && c.range <= 4096)
+                    || !std::isfinite(c.bearing) || !std::isfinite(c.elevation)) {
+                    contact = nullptr;
+                    continue;
+                }
+                float bearing = pose->state.yaw + c.bearing;
+                if (!contact || contact->target != r.target) {
+                    noticed      = now;
+                    responded    = false;
+                    haveVelocity = false;
+                    pressed = released = -1;
+                } else if (now > contact->time) {
+                    // Estimate the delay only during established lateral tracking.
+                    float rate = std::remainder(bearing - previousBearing, 360.f) * 1000 / (now - contact->time);
+                    contact    = &r;
+                    if (now - noticed >= 200 && std::abs(c.bearing) < 6 && std::abs(c.elevation) < 8) {
+                        if (std::abs(rate) > 8 && std::abs(rate) < 100 && c.bearing * rate >= 0) {
+                            add(&AimStats::lag, std::min(150.f, 1000 * c.bearing / rate));
+                        } else if (std::abs(rate) < 5) {
+                            // Normalize by apparent half width, not raw degrees.
+                            float radius = std::atan2(16.f, c.range) * 57.29578f;
+                            add(&AimStats::scatter, std::min(1.f, std::abs(c.bearing) / radius));
+                        }
+                    }
+                }
+                previousBearing = bearing;
+                contact         = &r;
+            } else if (r.kind == Kind::Sample) {
+                if (pose && (pose->state.weapon != s.weapon || s.reloading)) {
+                    contact = nullptr;
+                }
+                if (pose && contact && now > pose->time && now - pose->time <= 150) {
+                    const float dt    = (now - pose->time) * .001f;
+                    float       turn  = std::remainder(s.yaw - pose->state.yaw, 360.f);
+                    float       error = std::remainder(previousBearing - pose->state.yaw, 360.f);
+                    float       rate  = turn / dt;
+                    if (std::abs(error) >= 5 && turn * error > 0 && std::abs(rate) >= 35 && std::abs(rate) <= 720) {
+                        add(&AimStats::speed, std::abs(rate));
+                        if (haveVelocity && std::abs(rate) > std::abs(velocity)) {
+                            add(&AimStats::acceleration, std::min(8000.f, std::abs(rate - velocity) / dt));
+                        }
+                    }
+                    velocity     = rate;
+                    haveVelocity = true;
+                }
+                pose = &r;
+            } else if (r.kind == Kind::Command && contact && pose && s.weapon == pose->state.weapon) {
+                if (r.state.pressed & 1u) {
+                    // Time to first press already includes acquisition. This replaces
+                    // part of the reaction deadline rather than extending it.
+                    if (!responded && now - noticed <= 1000) {
+                        add(&AimStats::response, now - noticed);
+                        responded = true;
+                    }
+                    if (released >= 0 && now - released <= 1500) {
+                        add(&AimStats::pause, now - released);
+                    }
+                    pressed      = now;
+                    float error  = std::abs(std::remainder(previousBearing - s.yaw, 360.f));
+                    float radius = std::atan2(16.f, contact->cue.range) * 57.29578f;
+                    if (error <= 2 * radius) {
+                        add(&AimStats::trigger, error / radius);
+                    }
+                }
+                if ((r.state.released & 1u) && pressed >= 0) {
+                    if (now > pressed && now - pressed <= 3000) {
+                        add(&AimStats::burst, now - pressed);
+                    }
+                    released = now;
+                    pressed  = -1;
+                }
+            }
+        }
+    }
+
     std::vector<Observation> ExtractEpisodes(const Window& window)
     {
         std::vector<Observation> result;

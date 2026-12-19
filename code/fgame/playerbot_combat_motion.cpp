@@ -69,9 +69,9 @@ namespace BotLearn
                 [&](const Step& a, const Step& b, bool end)
                 {
                     triedRoute = true;
-                    return b.grounded && !b.jump && b.stance <= 1 && std::abs(b.height) <= 8 && std::abs(a.pitch) <= 25
-                        && std::abs(b.pitch) <= 25 && std::abs(b.yaw) <= 45
-                        && std::abs(std::remainder(a.yaw + q.features.bearing, 360.f)) <= 35 && clear(a, b, end);
+                    Step check = b;
+                    check.yaw  = f.view - f.bearing;
+                    return b.grounded && !b.jump && b.stance <= 1 && std::abs(b.height) <= 8 && clear(a, check, end);
                 }
             );
             if (!plan) {
@@ -99,7 +99,6 @@ namespace BotLearn
             previous    = plan->gesture.id;
             last        = q.key.action;
             auto& steps = plan->gesture.steps;
-            burst       = std::any_of(steps.begin(), steps.end(), [](auto& s) { return s.held & 1u; });
             cover       = false;
             if (!ExhaustedPeeks() && sight
                 && (last == Action::Strafe || last == Action::Retreat || last == Action::Duck)
@@ -137,8 +136,7 @@ namespace BotLearn
             if (!current) {
                 return Fail(f.now);
             }
-            step          = *current;
-            out.pauseFire = burst && !(step.held & 1u);
+            step = *current;
             for (auto& edge : edges) {
                 if (edge.reloading && last == Action::Reload) {
                     out.equipment = Action::Reload;
@@ -188,6 +186,11 @@ namespace BotLearn
                 started = f.now;
             }
         }
+        // Never export recorded look angles or trigger states to the controller.
+        step.pitch = step.yaw = 0;
+        step.held &= ~3u;
+        step.pressed &= ~3u;
+        step.released &= ~3u;
         step.along -= along;
         step.lateral -= lateral;
         step.height    = 0;

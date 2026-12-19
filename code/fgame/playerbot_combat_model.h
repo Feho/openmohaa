@@ -104,13 +104,41 @@ namespace BotLearn
         float     support = 0, confidence = 0;
     };
 
+    // Distances use the same bands as combat gestures. Timing is in milliseconds,
+    // angular speed and acceleration in degrees/s and degrees/s².
+    using AimKey                    = std::pair<uint32_t, uint8_t>;
+    constexpr size_t MaxAimContexts = 256;
+
+    inline AimKey AimContext(uint32_t weapon, float range)
+    {
+        return {weapon, range < 256 ? 1 : range < 1024 ? 2 : 3};
+    }
+
+    struct Measurement {
+        float mean = 0, weight = 0, variance = 0;
+        float Blend(float fallback, float deviation = 0) const;
+    };
+
+    struct AimStats {
+        Measurement speed, acceleration, response, lag, scatter, trigger, burst, pause;
+
+        auto Fields()
+        {
+            return std::array {&speed, &acceleration, &response, &lag, &scatter, &trigger, &burst, &pause};
+        }
+
+        bool Ready() const { return speed.weight >= 6 || scatter.weight >= 8; }
+    };
+
     struct Model {
-        uint64_t                 rules = 0, generation = 0, elapsed = 0;
-        std::map<Key, Bucket>    buckets;
-        std::vector<Cluster>     styles;
-        Library                  gestures;
-        Places                   places;
-        std::array<PaceStats, 2> pace {}; // patrol, investigation
+        uint64_t                   rules = 0, generation = 0, elapsed = 0;
+        std::map<Key, Bucket>      buckets;
+        std::vector<Cluster>       styles;
+        std::map<AimKey, AimStats> aiming;
+        AimStats                   AimFor(uint32_t weapon, float range) const;
+        Library                    gestures;
+        Places                     places;
+        std::array<PaceStats, 2>   pace {}; // patrol, investigation
 
         void     Decay(uint64_t ms);
         Estimate Query(Key key) const;
@@ -129,15 +157,17 @@ namespace BotLearn
         };
 
         struct Session {
-            PlaceSession            places;
-            std::array<unsigned, 2> paceSamples {};
-            std::map<Key, Pending>  pending;
-            Traits                  traits {};
-            float                   weight = 0;
+            std::map<AimKey, AimStats> aimSamples;
+            PlaceSession               places;
+            std::array<unsigned, 2>    paceSamples {};
+            std::map<Key, Pending>     pending;
+            Traits                     traits {};
+            float                      weight = 0;
         };
 
         std::map<uint64_t, Session> sessions;
         std::vector<Cluster>        provisional;
+        void                        LearnAim(const BotCapture::Window& window, Session& session);
         void                        Flush(Session& session);
 
     public:
