@@ -40,6 +40,14 @@ struct BotSequence {
     void   Prepare();
 };
 
+// The take in pieces without marginMs around each fire or damage mark. The pieces shorter than minMs
+// are left out. The take itself when it has no mark or marginMs is 0.
+std::vector<std::shared_ptr<const BotSequence>>
+BotSequenceWithoutMarks(const std::shared_ptr<const BotSequence>& take, int marginMs, int minMs);
+
+// BotSequenceWithoutMarks with g_bot_take_mark_margin, for every use of a take but look-around clips
+std::vector<std::shared_ptr<const BotSequence>> BotSequenceForReplay(const std::shared_ptr<const BotSequence>& take);
+
 /**
  * @brief Who gets the messages about a recording or a playback. The server console always gets them.
  */
@@ -116,12 +124,15 @@ struct BotSequenceFidelity {
 class BotSequencePlayback
 {
 public:
+    // startIndex: sample to begin at, for a bot that rejoins a take it had to leave
     void Start(
         std::shared_ptr<const BotSequence> sequence,
         bool                               live,
         const BotSequenceCaller&           caller,
-        Player                            *bot
+        Player                            *bot,
+        size_t                             startIndex = 0
     );
+    float GetCursor() const; // Position in the recording, in milliseconds
     void  Stop();
 
     /**
@@ -155,6 +166,7 @@ private:
     struct State {
         BotSequencePhase phase      = BotSequencePhase::Inactive;
         int              phaseStart = 0; // level.inttime
+        size_t           startIndex = 0; // Sample the playback begins at
         // Approach
         int   approachTimeout = 0;
         int   nextPathTime    = 0;
@@ -241,6 +253,7 @@ private:
     void    CommandList(const BotSequenceCaller& caller) const;
     void    CommandPlay(const BotSequenceCaller& caller);
     void    CommandStop(const BotSequenceCaller& caller) const;
+    void    CommandPatrol(const BotSequenceCaller& caller) const;
     void    CommandLookClips(const BotSequenceCaller& caller) const;
     Player *FindRecordTarget(const BotSequenceCaller& caller, int argnum, bool allowRunning) const;
     int     FindRecording(const Player *player) const;

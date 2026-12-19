@@ -187,6 +187,9 @@ server map="dm/mohdm1" gametype="1" port="12204" gamespy_port="12301" +args="":
 # Run against only the original Pak0-Pak5 archives, isolated from installed mods.
 # Set SERVER_HOME to a non-production overlay; otherwise a temporary home is used.
 server-clean map="dm/mohdm1" gametype="1" port="12204" gamespy_port="12301" +args="":
+    @just _server-assets "" "{{map}}" "{{gametype}}" "{{port}}" "{{gamespy_port}}" {{args}}
+
+_server-assets assets map gametype port gamespy_port +args="":
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -227,7 +230,17 @@ server-clean map="dm/mohdm1" gametype="1" port="12204" gamespy_port="12301" +arg
     done
 
     profiles="{{justfile_directory()}}/main/bots/profiles"
-    if [[ -d "$profiles" && ! -e "$runtime_home/main/bots/profiles" ]]; then
+    assets="{{assets}}"
+    if [[ -n "$assets" ]]; then
+        echo "Playtest assets: $assets/main"
+        for asset in "$assets"/main/*; do
+            [[ -e "$clean_base/main/${asset##*/}" ]] || ln -s "$asset" "$clean_base/main/"
+        done
+        # Older playtests linked the repository profiles over the server profiles.
+        if [[ -L "$runtime_home/main/bots/profiles" && "$(readlink "$runtime_home/main/bots/profiles")" == "$profiles" ]]; then
+            unlink "$runtime_home/main/bots/profiles"
+        fi
+    elif [[ -d "$profiles" && ! -e "$runtime_home/main/bots/profiles" ]]; then
         ln -s "$profiles" "$runtime_home/main/bots/profiles"
     fi
 
@@ -250,13 +263,19 @@ server-clean map="dm/mohdm1" gametype="1" port="12204" gamespy_port="12301" +arg
         +set developer 1 \
         +map "{{map}}" {{args}}
 
-# Run a local TDM playtest with persistent human learning and original assets.
+# Run a local TDM playtest with PN server assets and persistent human learning.
 playtest map="dm/mohdm4" bots="8" port="12214":
     #!/usr/bin/env bash
     set -euo pipefail
     umask 077
 
     export SERVER_HOME="{{justfile_directory()}}/.playtest"
+    PLAYTEST_ASSETS="${PLAYTEST_ASSETS:-$HOME/dev/MOHAA_PN_server}"
+    if [[ ! -d "$PLAYTEST_ASSETS/main" ]]; then
+        echo "Missing playtest assets: $PLAYTEST_ASSETS/main"
+        exit 1
+    fi
+    PLAYTEST_ASSETS="$(realpath "$PLAYTEST_ASSETS")"
     if [[ -z "${MOHAA_DIR:-}" ]]; then
         export MOHAA_DIR="{{mohaa_dir}}"
         if [[ ! -f "$MOHAA_DIR/main/Pak0.pk3" && -f "$HOME/dev/main/Pak0.pk3" ]]; then
@@ -273,9 +292,9 @@ playtest map="dm/mohdm4" bots="8" port="12214":
     just server-build
     echo "Client console: connect 127.0.0.1:{{port}}"
     echo "Server console: botlearn status | botlearn stats | botlearn save | botlearn validate | quit"
-    just server-clean "{{map}}" 2 "{{port}}" 12311 \
+    just _server-assets "$PLAYTEST_ASSETS" "{{map}}" 2 "{{port}}" 12311 \
         +set net_ip 127.0.0.1 +set sv_gamespy 0 \
         +set sv_maxclients 4 +set sv_maxbots "{{bots}}" +set sv_numbots "{{bots}}" \
-        +set g_bot_autorecord 3 \
+        +set g_bot_autorecord 1 \
         +set g_bot_debug_reaction 0 +set g_bot_debug_state 0 \
         +botlearn status +botlearn validate 2>&1 | tee "$SERVER_HOME/server.log"

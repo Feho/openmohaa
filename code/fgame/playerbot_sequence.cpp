@@ -40,6 +40,8 @@ static constexpr const char *BOT_SEQ_AUTO_PREFIX = "rec_";
 static constexpr int         BOT_SEQ_AUTO_MIN_MS = 8000;
 static constexpr float       BOT_SEQ_AUTO_TRAVEL = 256.0f;
 static constexpr int         BOT_SEQ_AUTO_MAX_MS = 25000;
+// Pieces of a take between marks shorter than this are not replayed
+static constexpr int BOT_SEQ_MARK_MIN_PIECE_MS = 5000;
 
 // A stance seen for less time than this is part of a jump or a landing, not a choice of the player
 static constexpr int BOT_SEQ_STANCE_MIN_MS = 120;
@@ -365,10 +367,12 @@ void BotSequencePlayback::Start(
     std::shared_ptr<const BotSequence> sequence,
     bool                               live,
     const BotSequenceCaller&           caller,
-    Player                            *bot
+    Player                            *bot,
+    size_t                             startIndex
 )
 {
-    const float startDist = (sequence->samples.front().origin - bot->origin).length();
+    startIndex            = Q_min(startIndex, sequence->samples.size() - 1);
+    const float startDist = (sequence->samples[startIndex].origin - bot->origin).length();
 
     m_sequence = std::move(sequence);
     m_caller   = caller;
@@ -376,6 +380,7 @@ void BotSequencePlayback::Start(
     m_fidelity.reset();
 
     m_state               = State();
+    m_state.startIndex    = startIndex;
     m_state.phase         = BotSequencePhase::Approach;
     m_state.phaseStart    = level.inttime;
     m_state.bestStartDist = startDist;
@@ -386,7 +391,12 @@ void BotSequencePlayback::Start(
 
 const BotSequenceSample& BotSequencePlayback::StartSample() const
 {
-    return m_sequence->samples.front();
+    return m_sequence->samples[m_state.startIndex];
+}
+
+float BotSequencePlayback::GetCursor() const
+{
+    return m_state.cursor;
 }
 
 void BotSequencePlayback::Stop()
@@ -402,7 +412,7 @@ bool BotSequencePlayback::IsActive() const
 
 bool BotSequencePlayback::IsLive() const
 {
-    return m_live;
+    return IsActive() && m_live;
 }
 
 const BotSequence *BotSequencePlayback::GetSequence() const
@@ -540,7 +550,7 @@ void BotSequencePlayback::BeginPlay(Player *bot)
     m_state.phase          = BotSequencePhase::Play;
     m_state.phaseStart     = level.inttime;
     m_state.cursor         = (float)StartSample().time;
-    m_state.sampleIndex    = 0;
+    m_state.sampleIndex    = m_state.startIndex;
     m_state.progressCursor = m_state.cursor;
     m_state.correcting     = false;
     m_state.progressTime   = level.inttime;
@@ -1470,6 +1480,8 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
         CommandPlay(caller);
     } else if (!Q_stricmp(command, "stop")) {
         CommandStop(caller);
+    } else if (!Q_stricmp(command, "patrol")) {
+        CommandPatrol(caller);
     } else if (!Q_stricmp(command, "lookclips")) {
         CommandLookClips(caller);
     } else {
@@ -1482,6 +1494,7 @@ void BotSequenceManager::ProcessCommand(gentity_t *ent)
             "  botseq capture (server console only): observation counters\n"
             "  botseq play <name|last> [bot] [live]\n"
             "  botseq stop [bot]\n"
+            "  botseq patrol: takes that bots play on their own, and how they fared\n"
             "  botseq lookclips [reset]: look-around clips cut from the takes, compared with how bots look around\n"
         );
     }
@@ -1738,6 +1751,11 @@ void BotSequenceManager::CommandStop(const BotSequenceCaller& caller) const
     }
 }
 
+void BotSequenceManager::CommandPatrol(const BotSequenceCaller& caller) const
+{
+    botManager.GetPatrolTakes().PrintStatus(caller);
+}
+
 void BotSequenceManager::CommandLookClips(const BotSequenceCaller& caller) const
 {
     BotLookClips& lookClips = botManager.GetLookClips();
@@ -1881,7 +1899,7 @@ void BotSequenceManager::FinishAutoRecording(int index)
         return;
     }
 
-    // The take is used from the next map load, as reloading every take each time would cost too much
+    botManager.GetPatrolTakes().Saved(take);
     AutoTake entry;
     entry.name    = take.name;
     entry.outline = MakeOutline(take);
@@ -1964,4 +1982,76 @@ str BotSequenceManager::FindAutoName(const BotSequence& take, int& replaced)
     }
 
     return replaced >= 0 ? m_autoTakes[replaced].name : str();
+}
+
+std::vector<std::shared_ptr<const BotSequence>>
+BotSequenceWithoutMarks(const std::shared_ptr<const BotSequence>& take, int marginMs, int minMs)
+{
+    const std::vector<BotSequenceSample>& samples = take->samples;
+
+    std::vector<int> markTimes;
+    for (const BotSequenceSample& sample : samples) {
+        if (sample.marks) {
+            markTimes.push_back(sample.time);
+        }
+    }
+
+    if (markTimes.empty() || marginMs <= 0) {
+        return {take};
+    }
+
+    std::vector<std::shared_ptr<const BotSequence>> pieces;
+    std::shared_ptr<BotSequence>                    piece;
+
+    const auto closePiece = [&]()
+    {
+        if (piece && piece->Duration() >= minMs) {
+            piece->name = va("%s-%d", take->name.c_str(), (int)pieces.size() + 1);
+            piece->Prepare();
+            pieces.push_back(piece);
+        }
+        piece.reset();
+    };
+
+    size_t nextMark   = 0;
+    int    pieceStart = 0;
+    for (const BotSequenceSample& sample : samples) {
+        while (nextMark < markTimes.size() && markTimes[nextMark] + marginMs < sample.time) {
+            nextMark++;
+        }
+
+        const bool nearMark = nextMark < markTimes.size() && markTimes[nextMark] - marginMs <= sample.time;
+        if (nearMark) {
+            closePiece();
+            continue;
+        }
+
+        if (!piece) {
+            // A piece starts on the ground, as a bot has to walk to it
+            if (!sample.onGround) {
+                continue;
+            }
+            pieceStart       = sample.time;
+            piece            = std::make_shared<BotSequence>();
+            piece->bot       = take->bot;
+            piece->automatic = take->automatic;
+            piece->map       = take->map;
+            piece->team      = take->team;
+            piece->weapon    = take->weapon;
+            piece->interval  = take->interval;
+        }
+
+        BotSequenceSample copy = sample;
+        copy.time -= pieceStart;
+        copy.marks = 0;
+        piece->samples.push_back(copy);
+    }
+    closePiece();
+
+    return pieces;
+}
+
+std::vector<std::shared_ptr<const BotSequence>> BotSequenceForReplay(const std::shared_ptr<const BotSequence>& take)
+{
+    return BotSequenceWithoutMarks(take, g_bot_take_mark_margin->integer, BOT_SEQ_MARK_MIN_PIECE_MS);
 }

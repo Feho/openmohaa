@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "g_local.h"
 #include "actor.h"
 #include "playerbot.h"
+#include "playerbot_patrol.h"
 #include "playerbot_profile.h"
 #include "consoleevent.h"
 #include "debuglines.h"
@@ -424,6 +425,11 @@ void BotController::ApplyButtonAction(int buttonMask, BotButtonAction action)
     }
 }
 
+static const char *PatrolTeam(Player *player)
+{
+    return player->GetTeam() == TEAM_ALLIES ? "allies" : player->GetTeam() == TEAM_AXIS ? "axis" : "ffa";
+}
+
 BotMoveClearReason BotController::RefreshPerceptionState(void)
 {
     m_attention.Advance(level.inttime);
@@ -437,6 +443,13 @@ BotMoveClearReason BotController::RefreshPerceptionState(void)
     }
     if (m_reaction.lookUntil && level.inttime >= m_reaction.lookUntil) {
         m_reaction.clearLook();
+    }
+
+    if (m_patrolTake.take && m_patrolTake.take->team != PatrolTeam(controlledEnt)) {
+        StopSequence("team changed");
+    }
+    if (m_patrolTake.resumePending && (level.inttime >= m_patrolTake.resumeUntil || IsScriptControlled())) {
+        AbandonPatrolTakeResume("expired or under script control");
     }
 
     if (m_sequence.IsActive()) {
@@ -454,7 +467,7 @@ BotMoveClearReason BotController::RefreshPerceptionState(void)
     RefreshGrenadeState();
     RefreshTeam();
     if (m_team.goal.task == BotTeam::Task::None) {
-        RefreshOverwatchState();
+        RefreshPatrolState();
     }
 
     return moveClearReason;
@@ -1066,12 +1079,8 @@ void BotController::RefreshGrenadeState(void)
     }
 }
 
-void BotController::RefreshOverwatchState(void)
+void BotController::RefreshPatrolState(void)
 {
-    if (m_overwatch.cooldownUntil > level.inttime) {
-        return;
-    }
-
     if (m_overwatch.dwellUntil) {
         // Travel time must not consume the hold. committedSince is set on first
         // arrival, at which point dwellUntil is re-armed for the sampled duration.
@@ -1084,6 +1093,25 @@ void BotController::RefreshOverwatchState(void)
     }
 
     if (m_combat.attackTime > level.inttime || m_curious.time > level.inttime || m_grenade.avoidTime > level.inttime) {
+        return;
+    }
+
+    if (IsScriptControlled() || m_scriptControl.reloadRequested || m_grenade.grenade || level.intermissiontime) {
+        return;
+    }
+    if (TryResumePatrolTake() || m_patrolTake.resumePending) {
+        return;
+    }
+    if (level.inttime < m_patrolTake.nextChoiceTime) {
+        return;
+    }
+    m_patrolTake.nextChoiceTime = level.inttime + 5000;
+
+    const auto choice = BotPatrol::Choose(
+        BotRandom(), g_bot_patrol_take_chance->value, g_bot_patrol_tactical_chance->value,
+        [this]() { return g_bot_patrol_take_distance->value > 0 && TryStartPatrolTake(); }
+    );
+    if (choice != BotPatrol::Choice::Tactical || m_overwatch.cooldownUntil > level.inttime) {
         return;
     }
 
@@ -2446,11 +2474,15 @@ bool BotController::IsPlayingSequence(void) const
 }
 
 bool BotController::PlaySequence(
-    std::shared_ptr<const BotSequence> sequence, bool live, const BotSequenceCaller& caller, str& error
+    std::shared_ptr<const BotSequence> sequence,
+    bool                               live,
+    const BotSequenceCaller&           caller,
+    str&                               error,
+    size_t                             startIndex
 )
 {
-    if (!sequence || sequence->samples.empty()) {
-        error = "the sequence is empty";
+    if (!sequence || startIndex >= sequence->samples.size()) {
+        error = "invalid sequence start";
         return false;
     }
 
@@ -2477,20 +2509,21 @@ bool BotController::PlaySequence(
     m_clearSequencePath = false;
 
     m_travel.Interrupt();
-    m_sequence.Start(std::move(sequence), live, caller, controlledEnt);
+    m_sequence.Start(std::move(sequence), live, caller, controlledEnt, startIndex);
     caller.Print(
         "%s plays '%s'%s: walking to the start point, %.0f units away",
         controlledEnt->client->pers.netname,
         m_sequence.GetSequence()->name.c_str(),
         live ? " (live)" : "",
-        (m_sequence.GetSequence()->samples.front().origin - controlledEnt->origin).length()
+        (m_sequence.GetSequence()->samples[startIndex].origin - controlledEnt->origin).length()
     );
     return true;
 }
 
 void BotController::StopSequence(const char *reason)
 {
-    EndSequence(BotSequenceResult::Aborted, reason);
+    AbandonPatrolTakeResume(reason);
+    EndSequence(BotSequenceResult::Aborted, reason, true);
 }
 
 void BotController::CheckSequenceInterruption(void)
@@ -2499,18 +2532,34 @@ void BotController::CheckSequenceInterruption(void)
         StopSequence("script control");
     } else if (m_sequence.IsLive()) {
         if (m_combat.attackTime > level.inttime) {
-            StopSequence("enemy spotted");
+            InterruptPatrolTake("enemy spotted");
         } else if (m_grenade.grenade || m_grenade.avoidTime > level.inttime) {
-            StopSequence("grenade nearby");
+            InterruptPatrolTake("grenade nearby");
         }
     }
 }
 
 // Report the result and leave nothing of the sequence behind. Every way out comes through here.
-void BotController::EndSequence(BotSequenceResult result, const char *reason)
+void BotController::EndSequence(BotSequenceResult result, const char *reason, bool interrupted)
 {
     if (!m_sequence.IsActive()) {
         return;
+    }
+
+    if (m_patrolTake.playing && m_patrolTake.resumePending) {
+        // Still claimed, the bot may rejoin it after the fight
+        m_patrolTake.playing = false;
+    } else if (m_patrolTake.playing) {
+        BotPatrolTakeOutcome outcome = BotPatrolTakeOutcome::Completed;
+        if (interrupted) {
+            outcome = BotPatrolTakeOutcome::Interrupted;
+        } else if (result != BotSequenceResult::Completed) {
+            outcome = BotPatrolTakeOutcome::Failed;
+        }
+
+        botManager.GetPatrolTakes().Release(controlledEnt ? controlledEnt->entnum : -1, outcome);
+        m_patrolTake.playing = false;
+        m_patrolTake.take.reset();
     }
 
     const BotSequenceFidelity& fidelity = m_sequence.GetFidelity();
@@ -2564,6 +2613,146 @@ void BotController::RestoreStance(void)
         m_stance.nextStandPress = level.inttime + BOT_STAND_RETRY_MS;
         m_botCmd.upmove         = -127;
     }
+}
+
+bool BotController::TryStartPatrolTake()
+{
+    static constexpr int BOT_PATROL_TAKE_PATH_TESTS = 3;
+    BotPatrolTakes&  takes = botManager.GetPatrolTakes();
+    std::vector<int> candidates;
+
+    takes.FindCandidates(controlledEnt->origin, PatrolTeam(controlledEnt), g_bot_patrol_take_distance->value, candidates);
+
+    for (int test = 0; test < BOT_PATROL_TAKE_PATH_TESTS && !candidates.empty(); test++) {
+        const size_t pick  = BotRandomInt((int)candidates.size());
+        const int    index = candidates[pick];
+
+        candidates.erase(candidates.begin() + pick);
+
+        std::shared_ptr<const BotSequence> take = takes.GetTake(index);
+        if (!movement.CanMoveTo(take->samples.front().origin)) {
+            continue;
+        }
+
+        str error;
+        if (!PlaySequence(std::move(take), true, BotSequenceCaller::Quiet(), error)) {
+            return false;
+        }
+
+        m_patrolTake.committed = BotRandomOneIn(2);
+        takes.Claim(index, controlledEnt->entnum);
+        m_patrolTake.playing = true;
+        m_patrolTake.take    = takes.GetTake(index);
+        return true;
+    }
+
+    return false;
+}
+
+// Added in OPM
+//  A fight on the way stops a patrol take, as a player would stop too. Remember where, to rejoin it after.
+void BotController::InterruptPatrolTake(const char *reason)
+{
+    static constexpr int kResumeWithinMs = 20000;
+
+    if (m_patrolTake.playing && m_patrolTake.take && m_sequence.IsLive() && g_bot_patrol_take_resume->integer) {
+        m_patrolTake.resumePending = true;
+        m_patrolTake.resumeCursor  = m_sequence.GetCursor();
+        m_patrolTake.resumeUntil   = level.inttime + kResumeWithinMs;
+        m_patrolTake.nextResumeTry = 0;
+    }
+
+    EndSequence(BotSequenceResult::Aborted, reason, true);
+}
+
+// Give up rejoining the interrupted take, so that other bots may play it
+void BotController::AbandonPatrolTakeResume(const char *reason)
+{
+    if (!m_patrolTake.resumePending) {
+        return;
+    }
+
+    if (g_bot_debug_state->integer && controlledEnt) {
+        gi.Printf("BOT %s: Not rejoining its patrol take (%s)\n", controlledEnt->client->pers.netname, reason);
+    }
+
+    m_patrolTake.resumePending = false;
+    m_patrolTake.take.reset();
+    botManager.GetPatrolTakes().Release(controlledEnt ? controlledEnt->entnum : -1, BotPatrolTakeOutcome::Interrupted);
+}
+
+// Once the fight is over, walk back to the interrupted take and play it on from the nearest point ahead
+bool BotController::TryResumePatrolTake()
+{
+    static constexpr float kMaxRejoinDist = 512.0f;
+    // The bot may have been pushed back along the track during the fight
+    static constexpr float kLookbackMs = 3000.0f;
+    static constexpr int   kRetryMs    = 1000;
+    // Rejoining for the last seconds of a take is not worth the walk
+    static constexpr int kMinRemainingMs = 3000;
+
+    if (!m_patrolTake.resumePending) {
+        return false;
+    }
+
+    if (level.inttime >= m_patrolTake.resumeUntil || !m_patrolTake.take) {
+        AbandonPatrolTakeResume("the fight lasted too long");
+        return false;
+    }
+
+    if (level.inttime < m_patrolTake.nextResumeTry) {
+        return false;
+    }
+    m_patrolTake.nextResumeTry = level.inttime + kRetryMs;
+
+    const std::vector<BotSequenceSample>& samples = m_patrolTake.take->samples;
+    const float                           from    = m_patrolTake.resumeCursor - kLookbackMs;
+
+    std::optional<size_t> nearest;
+    float                 nearestDistSq = Square(kMaxRejoinDist);
+    for (size_t i = 0; i < samples.size(); i++) {
+        if (samples[i].time < from) {
+            continue;
+        }
+
+        const float distSq = (samples[i].origin - controlledEnt->origin).lengthSquared();
+        if (distSq <= nearestDistSq) {
+            nearest       = i;
+            nearestDistSq = distSq;
+        }
+    }
+
+    if (!nearest || m_patrolTake.take->Duration() - samples[*nearest].time < kMinRemainingMs) {
+        AbandonPatrolTakeResume(nearest ? "too little of it left" : "too far from it");
+        return false;
+    }
+
+    if (!movement.CanMoveTo(samples[*nearest].origin)) {
+        return false;
+    }
+
+    std::shared_ptr<const BotSequence> take = m_patrolTake.take;
+    str                                error;
+
+    m_patrolTake.resumePending = false;
+    if (!PlaySequence(take, true, BotSequenceCaller::Quiet(), error, *nearest)) {
+        m_patrolTake.resumePending = true;
+        AbandonPatrolTakeResume(error.c_str());
+        return false;
+    }
+
+    m_patrolTake.playing = true;
+    m_patrolTake.take    = take;
+    botManager.GetPatrolTakes().NoteResumed(controlledEnt->entnum);
+
+    if (g_bot_debug_state->integer) {
+        gi.Printf(
+            "BOT %s: Rejoining its patrol take at %.1f s\n",
+            controlledEnt->client->pers.netname,
+            samples[*nearest].time / 1000.0f
+        );
+    }
+    return true;
 }
 
 BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
@@ -4277,6 +4466,10 @@ bool BotController::NoticeEvent(
     Sentient *pSentOwner;
     float     fRangeFactor;
 
+    if (m_patrolTake.playing && m_patrolTake.committed) {
+        return false;
+    }
+
     fRangeFactor = 1.0 - (fDistanceSquared / fRadiusSquared);
     if (fRangeFactor < 0) {
         fRangeFactor = 0;
@@ -4558,6 +4751,7 @@ void BotController::Spawned(void)
     m_debugWaypoint.reset();
     m_debugTravelTime = 0;
     StopSequence("the bot respawned");
+    m_patrolTake.reset();
     m_clearSequencePath = false;
     FinishActiveScriptCommand(BotScriptCommandStatus::Cancelled);
     m_randomSeed = ((controlledEnt ? controlledEnt->entnum : 0) + 1) * 1103515245u ^ level.inttime;
@@ -4703,6 +4897,9 @@ void BotController::Damaged(const Event& ev)
 
     if (m_sequence.IsActive()) {
         if (!m_sequence.IsLive()) {
+            return;
+        }
+        if (m_patrolTake.playing && m_patrolTake.committed) {
             return;
         }
         StopSequence("damaged");

@@ -317,6 +317,11 @@ cvar_t *g_bot_investigate_radius;
 cvar_t *g_bot_look_clips;
 cvar_t *g_bot_run_gaze;
 cvar_t *g_bot_use_learning;
+cvar_t *g_bot_patrol_take_chance;
+cvar_t *g_bot_patrol_tactical_chance;
+cvar_t *g_bot_patrol_take_distance;
+cvar_t *g_bot_patrol_take_resume;
+cvar_t *g_bot_take_mark_margin;
 cvar_t *g_bot_autorecord;
 cvar_t *g_bot_autorecord_max;
 cvar_t *g_bot_style_seed;
@@ -766,9 +771,14 @@ void CVAR_Init(void)
     g_bot_run_gaze               = gi.Cvar_Get("g_bot_run_gaze", "1", 0);
     // 1: bots use the learned human model, 0: generic behavior only. Collection and saved data are not affected.
     g_bot_use_learning           = gi.Cvar_Get("g_bot_use_learning", "1", 0);
+    g_bot_patrol_take_chance     = gi.Cvar_Get("g_bot_patrol_take_chance", "0.5", 0);
+    g_bot_patrol_tactical_chance = gi.Cvar_Get("g_bot_patrol_tactical_chance", "0.2", 0);
+    g_bot_patrol_take_distance   = gi.Cvar_Get("g_bot_patrol_take_distance", "768", 0);
+    g_bot_patrol_take_resume     = gi.Cvar_Get("g_bot_patrol_take_resume", "1", 0);
+    g_bot_take_mark_margin       = gi.Cvar_Get("g_bot_take_mark_margin", "1500", 0);
     // 1: the human players are recorded in takes of 25 s on their own (rec_NNN), without their names.
     // 2 includes diagnostic bot takes. 3 observes humans in memory only. 0 disables automatic capture.
-    g_bot_autorecord             = gi.Cvar_Get("g_bot_autorecord", "3", 0);
+    g_bot_autorecord             = gi.Cvar_Get("g_bot_autorecord", "1", 0);
     // Recorded takes kept per map. Past it, a new take replaces the one most like the others.
     g_bot_autorecord_max         = gi.Cvar_Get("g_bot_autorecord_max", "300", 0);
     g_bot_style_seed             = gi.Cvar_Get("g_bot_style_seed", "1", 0);

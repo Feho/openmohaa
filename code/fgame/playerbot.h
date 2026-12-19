@@ -38,6 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_beliefs.h"
 #include "playerbot_profile.h"
 #include "playerbot_sequence.h"
+#include "playerbot_patrol_takes.h"
 #include "playerbot_look_clips.h"
 #include "playerbot_tactical_memory.h"
 
@@ -648,6 +649,27 @@ struct BotStanceState {
     }
 };
 
+// Added in OPM
+//  Recorded takes that an idle bot plays on its own while patrolling
+struct BotPatrolTakeState {
+    bool committed = false;
+    bool playing        = false; // The current sequence is a patrol take, claimed in BotPatrolTakes
+    int  nextChoiceTime = 0;     // Next time a new patrol destination may be a take
+    // Added in OPM
+    //  The take being played, and where it was left when a fight interrupted it. It stays claimed until the
+    //  bot rejoins it or gives up.
+    std::shared_ptr<const BotSequence> take;
+    bool                               resumePending = false;
+    float                              resumeCursor  = 0.0f; // Milliseconds into the take
+    int                                resumeUntil   = 0;
+    int                                nextResumeTry = 0;
+
+    void reset()
+    {
+        *this = BotPatrolTakeState();
+    }
+};
+
 struct BotPerceptionSnapshot {
     bool  attackActive;
     bool  curiousActive;
@@ -885,8 +907,9 @@ private:
     BotLookTrace      m_lookTrace;
     BotReactionState  m_reaction;
 
+    BotPatrolTakeState m_patrolTake;
     BotSequencePlayback m_sequence;
-    bool m_clearSequencePath = false; // Pending cleanup after stopping manual playback
+    bool m_clearSequencePath = false; // Pending cleanup after stopping playback
     BotLearn::Patrol m_patrol;
     BotLearn::Travel m_travel;
     BotLearn::Posture m_posture;
@@ -946,7 +969,7 @@ private:
     BotMoveClearReason    RefreshAttackState(void);
     BotMoveClearReason    RefreshCuriousState(void);
     void                  RefreshGrenadeState(void);
-    void                  RefreshOverwatchState(void);
+    void                  RefreshPatrolState(void);
     BotPerceptionSnapshot BuildPerceptionSnapshot(void) const;
     BotMoveClearReason    UpdateModeTransitions(const BotPerceptionSnapshot& snapshot);
     BotCombatIntent       AdvanceCombatStateAndBuildIntent(const BotPerceptionSnapshot& snapshot);
@@ -995,7 +1018,11 @@ private:
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);
     BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
-    void        EndSequence(BotSequenceResult result, const char *reason);
+    void        EndSequence(BotSequenceResult result, const char *reason, bool interrupted = false);
+    bool        TryStartPatrolTake();
+    void        InterruptPatrolTake(const char *reason);
+    bool        TryResumePatrolTake();
+    void        AbandonPatrolTakeResume(const char *reason);
     void        RestoreStance(void);
     float       BotRandom(void);
     float       BotRandom(float n);
@@ -1067,7 +1094,8 @@ public:
         std::shared_ptr<const BotSequence> sequence,
         bool                               live,
         const BotSequenceCaller&           caller,
-        str&                               error
+        str&                               error,
+        size_t                             startIndex = 0
     );
     void StopSequence(const char *reason);
     bool IsPlayingSequence(void) const;
@@ -1128,6 +1156,7 @@ public:
 public:
     BotControllerManager& getControllerManager();
     BotTacticalMemory&    GetTacticalMemory();
+    BotPatrolTakes&       GetPatrolTakes();
     BotSequenceManager&   GetSequenceManager();
     BotLookClips&         GetLookClips();
 
@@ -1139,6 +1168,7 @@ public:
 private:
     BotControllerManager botControllerManager;
     BotTacticalMemory    m_tacticalMemory;
+    BotPatrolTakes       m_patrolTakes;
     BotSequenceManager   m_sequenceManager;
     BotLookClips         m_lookClips;
     int                  m_nextTacticalRevalidateTime;

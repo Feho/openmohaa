@@ -198,6 +198,7 @@ Records how a player moves (walking, crouching, jumping, leaning, looking around
 - `botseq capture` reports aggregate observation counts, queued windows, evictions and overflows to the server console only. Counters reset when automatic collection stops or the map unloads.
 - `botseq list`: Shows each take’s duration, team, starting weapon, human or bot source and manual or automatic capture mode.
 - `botseq play <name|last> [bot] [live]`: A bot walks to the start point, then plays the take. Without a bot name or client number, the nearest one is used. The bot ignores enemies, unless `live` is given: it then stops playing when it sees an enemy, gets hurt, hears a relevant nearby sound or is near a grenade. Script control interrupts either playback mode.
+- `botseq patrol` shows team, availability, completions, failures, interruptions and resumes for patrol tracks.
 - `botseq lookclips [reset]` reports stationary look clips and bot look-around measurements. The optional reset clears bot measurements.
 - `botseq stop [bot]`: Stops the playback.
 
@@ -217,18 +218,36 @@ bind F5 "botseq record"
 - The server writes binary takes to `main/bots/learning/<map>/<name>.bhi` under its home directory. Legacy `.seq` files are ignored and left in place.
 - Takes retain the map, team, starting weapon, frame interval, source and capture mode, timed positions, view angles, movement, stance, ground state, lean, buttons and attack or damage marks. They omit player names and connection identifiers. Trajectories can still identify players.
 - Automatic patrol files last up to 25 seconds. The server discards takes under 8 seconds or 256 horizontal units of travel. At `g_bot_autorecord_max` (default 300 per map, range 1–999), the server favors distinct routes. With one slot it keeps the newest eligible take. Lowering the cap does not delete existing files.
-- Automatic recordings share the rotation pool. Manual takes remain until removed by the operator. Only automatic human recordings supply stationary look clips. Bots play whole takes only on request. Use `botseq play` for explicit playback of diagnostic recordings.
+- Automatic recordings share the rotation pool. Manual takes remain until removed by the operator. Only automatic human recordings supply stationary look clips. Use `botseq play` for explicit playback of diagnostic recordings.
+
+### Patrol choices
+
+Every five seconds at most, a free bot can choose a recorded track, a tactical position or ordinary navigation with learned waypoints and gestures. Existing combat, investigations, grenade avoidance, scripts, objectives and occupied positions take priority.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `g_bot_patrol_take_chance` | 0.5 | Probability of trying a nearby human track. Set to 0 to disable automatic playback. |
+| `g_bot_patrol_tactical_chance` | 0.2 | Probability of seeking a tactical position such as a script's `bot_addtacticalpoint`. Limited to the share left after tracks. |
+| `g_bot_patrol_take_distance` | 768 | Maximum distance to the start in world units. |
+| `g_bot_patrol_take_resume` | 1 | Allow rejoining after combat or grenade avoidance within 20 seconds and 512 units, with at least three seconds left to play. |
+| `g_bot_take_mark_margin` | 1500 | Milliseconds excluded on each side of a shot or hit when building patrol tracks. Set to 0 to keep all samples. |
+
+At the defaults, ordinary navigation gets 30% of choices. If no track is usable, the split becomes 40% tactical and 60% ordinary. Missing tactical positions fall back to ordinary navigation. These are probabilities per decision, not time shares.
+
+Bots use automatic human recordings from the current map and their own team. Each track is reserved during playback and any pending rejoin. A completed track rests for 60 seconds. Three consecutive playback failures retire it until the next map load.
+
+Half the time the bot commits to the track, ignoring sounds and unseen damage. Otherwise it can break off to investigate a nearby threat or react to damage. Both modes yield to a visible enemy or nearby grenade. The original choice survives a rejoin. Explicit `botseq play` keeps its own playback rules.
 
 ### Automatic observation
 
-The multiplayer server uses `g_bot_autorecord` for both in-memory observation and optional patrol files. The default is **3**. Set it to **0** to disable automatic capture, discard pending windows and cancel automatic takes. Manual recordings remain available.
+The multiplayer server uses `g_bot_autorecord` for both in-memory observation and optional patrol files. The default is **1**. Set it to **0** to disable automatic capture, discard pending windows and cancel automatic takes. Manual recordings remain available.
 
 | Value | Human observation in memory | Automatic patrol files |
 | --- | --- | --- |
 | 0 | Off | Off |
-| 1 | On | Humans |
+| 1 (default) | On | Humans |
 | 2 | On | Humans and diagnostic bots |
-| 3 (default) | On | Off |
+| 3 | On | Off |
 
 The server samples human movement and controls, position, velocity, view, stance, health, active weapon, ammunition and reload state. It records visible contacts, audible cues, nearby cover and exits, objective changes, shots, impacts, damage and deaths. Other players can appear as context. Bot actions receive no training weight. The recorder keeps map and gameplay settings and uses temporary actor IDs. It does not collect player names, account IDs, addresses, chat or voice content. Movement paths can identify individuals.
 
@@ -242,7 +261,7 @@ The recorder keeps two seconds of recent history per human. Contact, an attack, 
 
 To teach pace, enable `g_bot_autorecord 3` before playing. After disconnect, run `botlearn save`, `botlearn validate` and `botlearn stats` at the server console. Check the walk share and confidence for each context. Bots can keep a choice for 2.4 seconds on an ordinary path. Combat, hazards, script orders, manual playback, stopping to listen and the quiet final approach take priority. With little evidence bots often use their usual movement.
 
-Bots choose their own patrol destinations. Human visits and approaches can influence a nearby waypoint when the map name and geometry match. Bots verify clearance and reachability before using it. On unfamiliar maps, compatible short movement and gaze gestures can still transfer. Bots keep their usual navigation when evidence is sparse or a route is blocked. After a fight they plan from their current position.
+During ordinary navigation bots choose their own patrol destinations. Human visits and approaches can influence a nearby waypoint when the map name and geometry match. Bots verify clearance and reachability before using it. On unfamiliar maps, compatible short movement and gaze gestures can still transfer. Bots keep their usual navigation when evidence is sparse or a route is blocked. After a fight they plan from their current position unless rejoining a recorded track.
 
 `botlearn status` reports the number of spatial cells across all maps in the active model. The limit is 768. Snapshots created before spatial learning start with zero cells. Set `g_bot_debug_reaction 2` briefly to log active travel weapon variants, travel steps and waypoint decisions. The waypoint lines show eligible and rejected candidates, the starting position, the issued destination and arrival within 48 units. A fallback means ordinary patrol chose the route.
 ### `g_bot_use_learning`

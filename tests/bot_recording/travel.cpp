@@ -1,3 +1,4 @@
+#include "playerbot_patrol.h"
 #include "playerbot_travel.h"
 #include <cstdlib>
 #include <iostream>
@@ -10,8 +11,38 @@ using namespace BotLearn;
         }                                                               \
     } while (false)
 
+static void CheckPatrol()
+{
+    using namespace BotPatrol;
+    CHECK(Eligible("axis", "axis", 768.f * 768.f, 768));
+    CHECK(!Eligible("axis", "allies", 0, 768));
+    CHECK(!Eligible("allies", "axis", 0, 768));
+    CHECK(!Eligible("ffa", "allies", 0, 768));
+    CHECK(!Eligible("allies", "allies", 769.f * 769.f, 768));
+
+    for (bool reachable : {false, true}) {
+        int attempts = 0, takes = 0, points = 0, autonomous = 0;
+        for (int i = 0; i < 1000; ++i) {
+            const auto choice = Choose((i + .5f) / 1000.f, .5f, .2f, [&]() {
+                ++attempts;
+                return reachable;
+            });
+            takes += choice == Choice::Take;
+            points += choice == Choice::Tactical;
+            autonomous += choice == Choice::Autonomous;
+        }
+        CHECK(attempts == 500);
+        CHECK(takes == (reachable ? 500 : 0));
+        CHECK(points == (reachable ? 200 : 400));
+        CHECK(autonomous == (reachable ? 300 : 600));
+    }
+    CHECK(Choose(0.f, 0.f, 0.f, []() { return true; }) == Choice::Autonomous);
+    CHECK(Choose(.99f, 1.f, .2f, []() { return true; }) == Choice::Take);
+}
+
 int main()
 {
+    CheckPatrol();
     using namespace BotCapture;
     Window w;
     w.context = {"dm/test", 123, 1, 20, 42};
