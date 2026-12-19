@@ -329,7 +329,15 @@ namespace BotLearn
                 emit(Phase::Evade);
             }
             if (lost) {
+                // Preserve the last observed range for a throw without granting
+                // a visible focus to gesture extraction or ordinary gunfire.
+                if (action == Action::Fire && r.fragLaunch && RecentFragContact(now, contact->time)
+                    && (contested < 0 || contact->time - contested > 200)) {
+                    key.range = AimContext(key.weapon, contact->cue.range).second;
+                    against = window.actors[contact->target - 1];
+                }
                 emit(Phase::Lost);
+                key.range = 0;
             }
             if (recent(resolved, 2000)) {
                 emit(recent(resolved, 300) ? Phase::Resolve : Phase::Recovery);

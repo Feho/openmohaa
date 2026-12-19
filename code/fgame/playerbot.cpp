@@ -993,6 +993,9 @@ BotMoveClearReason BotController::RefreshAttackState(void)
         }
     } else {
         m_combat.aim.Interrupt();
+        if (m_combat.fragUntil > now && HasFragContact() && m_enemy.enemy == m_combat.fragTarget) {
+            m_combat.attackTime = Q_max(m_combat.attackTime, m_combat.lastSeenTime + BotLearn::FragMemoryMs);
+        }
         if (m_combat.attackTime && now >= m_combat.attackTime) {
             ClearEnemy();
             return BotMoveClearReason::AttackExpired;
@@ -1524,6 +1527,39 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         intent.mode        = BotEngagementMode::Attack;
         intent.stuckPolicy = BotStuckPolicy::Ignore;
 
+        // WEAPON_READY can precede the end of the torso raise animation.
+        // Keep requesting the press until charging starts, then release.
+        if (m_combat.fragUntil && pWeap && (pWeap->GetWeaponClass() & WEAPON_CLASS_GRENADE)) {
+            m_combat.motion.Interrupt();
+            Vector angles;
+            if (validFocus && permit && m_combat.fragTarget == m_enemy.enemy && level.inttime < m_combat.fragUntil
+                && BotCapture::PrimaryFrag(pWeap->PrimaryProjectile()) && FragAngles(angles)) {
+                intent.visibleEnemy    = m_enemy.visible;
+                intent.moveClearReason = BotMoveClearReason::CombatStop;
+                intent.aimType         = BotAimDirective::TrackAngles;
+                intent.aimAngles       = angles;
+                const bool requesting  = !m_combat.fragPressed
+                                     || (level.inttime - m_combat.fragPressed < 500
+                                         && controlledEnt->client->ps.iViewModelAnim != VM_ANIM_CHARGE);
+                if (requesting && pWeap->GetState() == WEAPON_READY && pWeap->ReadyToFire(FIRE_PRIMARY, false)
+                    && !controlledEnt->GetNewActiveWeapon() && controlledEnt->velocity.lengthXY() < 40) {
+                    Vector view = controlledEnt->GetViewAngles();
+                    if (BotLearn::Aligned(view[YAW] - angles[YAW], view[PITCH] - angles[PITCH], 2, 2, 1)) {
+                        intent.attackLeft = BotButtonAction::Hold;
+                    }
+                }
+            } else if (g_bot_debug_reaction->integer >= 3) {
+                gi.Printf(
+                    "BOT %d frag wait focus %d permit %d visible %d head %d\n",
+                    controlledEnt->entnum,
+                    int(validFocus),
+                    int(permit),
+                    int(m_enemy.visible),
+                    int(m_enemy.headOnly)
+                );
+            }
+            return intent;
+        }
         if (!validFocus) {
             if (level.inttime < m_combat.attackStopAimTime && m_enemy.lastPos != vec_zero) {
                 intent.aimType      = BotAimDirective::AimAtPoint;
@@ -1721,7 +1757,11 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             if (AdvancePosture(BotLearn::Phase::Lost)) {
                 intent.leanDir = m_posture.Lean();
             }
-            if (permit) {
+            if (permit && m_combat.fragUntil > level.inttime && HasFragContact()
+                && m_enemy.enemy == m_combat.fragTarget) {
+                // Keep the remembered point through the weapon change.
+                intent.moveClearReason = BotMoveClearReason::CombatStop;
+            } else if (permit) {
                 AdvanceSearch(intent);
             }
             return intent;
@@ -3575,6 +3615,158 @@ bool BotController::FriendlyInLineOfFire() const
         && static_cast<Player *>(entity)->GetTeam() == controlledEnt->GetTeam();
 }
 
+static bool FragPath(Player *player, Vector start, Vector forward, const Vector& target)
+{
+    using BotLearn::FragArc;
+    const float speed = forward.lengthXY() * 900;
+    if (speed < 500) {
+        return false;
+    }
+    const float duration = (target - start).lengthXY() / speed;
+    if (!(duration > 0 && duration < 2.4f) || !FragArc::SafeDistance((target - start).lengthXY())) {
+        return false;
+    }
+    Vector previous = start;
+    Vector velocity = forward * 900 + Vector(0, 0, 250);
+    for (int i = 1; i <= 16; ++i) {
+        float  t     = duration * i / 16;
+        Vector point = start + velocity * t;
+        point.z -= .4f * sv_gravity->value * t * t;
+        trace_t hit =
+            G_Trace(previous, Vector(-4, -4, -4), Vector(4, 4, 4), point, player, MASK_PROJECTILE, false, "BotFrag");
+        if (hit.startsolid || hit.allsolid) {
+            return false;
+        }
+        previous = hit.endpos;
+        if (hit.fraction < 1) {
+            if (hit.ent && hit.ent->entity && hit.ent->entity->IsSubclassOfPlayer() && g_gametype->integer >= GT_TEAM
+                && static_cast<Player *>(hit.ent->entity)->GetTeam() == player->GetTeam()) {
+                return false;
+            }
+            break;
+        }
+    }
+    if ((target - previous).length() > 64 || !FragArc::SafeDistance((start - previous).length())) {
+        return false;
+    }
+    if (g_gametype->integer >= GT_TEAM) {
+        for (int i = 0; i < game.maxclients; ++i) {
+            auto entity = g_entities[i].entity;
+            if (!entity || entity == player || !entity->IsSubclassOfPlayer()) {
+                continue;
+            }
+            auto ally = static_cast<Player *>(entity);
+            if (!ally->IsDead() && ally->GetTeam() == player->GetTeam()
+                && (!FragArc::SafeDistance((ally->centroid - previous).length())
+                    || !FragArc::SafeDistance((ally->centroid + ally->velocity * duration - previous).length()))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool BotController::HasFragContact() const
+{
+    // lastAim is only updated on sight. Never query the hidden target's position.
+    return m_enemy.enemy && !m_enemy.headOnly && BotLearn::RecentFragContact(level.inttime, m_combat.lastSeenTime);
+}
+
+bool BotController::FragAngles(Vector& angles)
+{
+    if (!HasFragContact()) {
+        return false;
+    }
+    Vector start = controlledEnt->EyePosition();
+    Vector delta = m_enemy.lastAim - start;
+    auto   arc   = BotLearn::FragArc::Solve(delta.lengthXY(), delta.z, sv_gravity->value);
+    if (!arc) {
+        return false;
+    }
+    angles        = delta.toAngles();
+    angles[PITCH] = -RAD2DEG(arc->elevation);
+    Vector forward;
+    angles.AngleVectors(&forward);
+    return FragPath(controlledEnt, start, forward, m_enemy.lastAim);
+}
+
+// The weapon animation can delay launch after the trigger is released.
+bool BotCapture::AllowFrag(Entity *owner, const Vector& start, const Vector& forward)
+{
+    auto bot = botManager.getControllerManager().findController(owner);
+    return !bot || bot->AllowFragLaunch(start, forward);
+}
+
+bool BotController::AllowFragLaunch(const Vector& start, const Vector& forward)
+{
+    if (!m_combat.fragPressed || level.inttime - m_combat.fragPressed > 2000) {
+        return true;
+    }
+    const bool clear = level.inttime < m_combat.fragUntil && HasFragContact()
+                    && m_enemy.enemy == m_combat.fragTarget && !IsScriptControlled()
+                    && m_hazardMode == BotHazardMode::None && FragPath(controlledEnt, start, forward, m_enemy.lastAim);
+    m_combat.fragUntil   = -1;
+    m_combat.fragPressed = 0;
+    if (g_bot_debug_reaction->integer >= 2) {
+        gi.Printf("BOT %d frag launch allowed %d sight age %d ms\n", controlledEnt->entnum, int(clear),
+                  level.inttime - m_combat.lastSeenTime);
+    }
+    return clear;
+}
+
+Weapon *BotController::ChooseFrag(Weapon *current)
+{
+    auto&       combat = m_combat;
+    const auto& model  = BotLearn::Active();
+    // Give a newly hidden opponent a chance even after a recent visible check.
+    int& nextCheck = m_enemy.visible ? combat.nextFrag : combat.nextHiddenFrag;
+    if (level.inttime < nextCheck || combat.fragUntil || model.equipment.empty() || !HasFragContact()
+        || !current || current->GetState() != WEAPON_READY || controlledEnt->GetNewActiveWeapon()
+        || !(
+            current->GetWeaponClass() & (WEAPON_CLASS_PISTOL | WEAPON_CLASS_RIFLE | WEAPON_CLASS_SMG | WEAPON_CLASS_MG)
+        )
+        || !combat.reaction.Ready(level.inttime) || controlledEnt->GetLadder() || IsScriptControlled()) {
+        return nullptr;
+    }
+    nextCheck             = level.inttime + 2500;
+    const float range     = (m_enemy.lastAim - controlledEnt->EyePosition()).length();
+    const auto& inventory = controlledEnt->getInventory();
+    for (int i = 1; i <= inventory.NumObjects(); ++i) {
+        auto entity = G_GetEntity(inventory.ObjectAt(i));
+        if (!entity || !entity->IsSubclassOfWeapon()) {
+            continue;
+        }
+        auto next = static_cast<Weapon *>(entity);
+        if (!(next->GetWeaponClass() & WEAPON_CLASS_GRENADE) || next->GetFireType(FIRE_PRIMARY) != FT_PROJECTILE
+            || !BotCapture::PrimaryFrag(next->PrimaryProjectile()) || !next->HasAmmo(FIRE_PRIMARY)) {
+            continue;
+        }
+        auto   variant  = BotCapture::WeaponVariant(next);
+        float  evidence = model.EquipmentWeight(0, variant, range);
+        float  switches = model.EquipmentWeight(BotCapture::WeaponVariant(current), variant, range);
+        Vector angles;
+        if (evidence >= 1 && BotRandom() < std::min(.28f, .04f * evidence + .02f * switches) && FragAngles(angles)) {
+            if (g_bot_debug_reaction->integer >= 2) {
+                gi.Printf(
+                    "BOT %d frag selected %d range %.1f evidence %.1f sight age %d ms\n",
+                    controlledEnt->entnum,
+                    variant,
+                    range,
+                    evidence,
+                    level.inttime - combat.lastSeenTime
+                );
+            }
+            combat.fragTarget           = m_enemy.enemy;
+            combat.fragUntil            = level.inttime + 3500;
+            combat.fragPressed          = 0;
+            combat.nextFrag = combat.nextHiddenFrag = level.inttime + 10000;
+            combat.lastWeaponSwitchTime = level.inttime;
+            return next;
+        }
+    }
+    return nullptr;
+}
+
 void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
 {
     m_botCmd.forwardmove = command.sequence.direct ? command.sequence.forwardmove : 0;
@@ -3786,6 +3978,14 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         m_iLastFireTime = level.inttime;
     }
 
+    if (weapon && (weapon->GetWeaponClass() & WEAPON_CLASS_GRENADE) && m_combat.fragUntil > level.inttime
+        && !m_combat.fragPressed && command.attackLeft == BotButtonAction::Hold && !m_scriptControl.primaryFire) {
+        if (g_bot_debug_reaction->integer >= 2) {
+            gi.Printf("BOT %d frag trigger\n", controlledEnt->entnum);
+        }
+        m_combat.fragPressed = level.inttime;
+        m_combat.fragUntil   = level.inttime + 1600;
+    }
     if (command.switchEmpty && !controlledEnt->GetNewActiveWeapon()) {
         m_combat.lastWeaponSwitchTime = level.inttime;
         Event ev;
@@ -3798,6 +3998,14 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
             } else if (command.motion.equipment == BotLearn::Action::Switch
                        && level.inttime > m_combat.lastWeaponSwitchTime + 1500) {
                 if (auto *next = FindWeaponWithAmmo(current)) {
+                    if (g_bot_debug_reaction->integer >= 2) {
+                        gi.Printf(
+                            "BOT %d switch %d -> %d\n",
+                            controlledEnt->entnum,
+                            BotCapture::WeaponVariant(current),
+                            BotCapture::WeaponVariant(next)
+                        );
+                    }
                     m_combat.lastWeaponSwitchTime = level.inttime;
                     controlledEnt->useWeapon(next, WEAPON_MAIN);
                 }
@@ -3805,6 +4013,11 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         }
     } else if (command.reload) {
         CheckReload();
+    } else if (command.engagementMode == BotEngagementMode::Attack && command.hazardMode == BotHazardMode::None
+               && command.tacticalMode == BotTacticalMode::None && !command.motion.id && !command.sequence.direct) {
+        if (auto frag = ChooseFrag(weapon)) {
+            controlledEnt->useWeapon(frag, WEAPON_MAIN);
+        }
     }
 }
 
@@ -4068,6 +4281,24 @@ void BotController::CheckUse(bool blockedByDoor)
 void BotController::CheckValidWeapon()
 {
     Weapon *weapon = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
+    if (m_combat.fragUntil) {
+        // Keep the launch guard alive even if focus is lost during charging.
+        if (m_combat.fragPressed && level.inttime - m_combat.fragPressed <= 2000) {
+            return;
+        }
+        if (controlledEnt->GetNewActiveWeapon()) {
+            return;
+        }
+        if (weapon && (weapon->GetWeaponClass() & WEAPON_CLASS_GRENADE) && !IsScriptControlled()) {
+            if ((HasFragContact() && m_enemy.enemy == m_combat.fragTarget && level.inttime < m_combat.fragUntil)
+                || weapon->GetState() != WEAPON_READY) {
+                return;
+            }
+            UseWeaponWithAmmo();
+        }
+        m_combat.fragUntil = m_combat.fragPressed = 0;
+        m_combat.fragTarget                       = nullptr;
+    }
     if (!weapon) {
         // If holstered, use the best weapon available
         UseWeaponWithAmmo();
@@ -4658,6 +4889,10 @@ Weapon *BotController::FindWeaponWithAmmo(Weapon *exclude)
     Weapon               *bestweapon;
     const Container<int>& inventory = controlledEnt->getInventory();
 
+    Weapon     *learned = nullptr;
+    float       total   = 0;
+    const auto  from    = exclude ? BotCapture::WeaponVariant(exclude) : 0;
+    const float range   = (m_enemy.lastAim - controlledEnt->EyePosition()).length();
     n = inventory.NumObjects();
 
     // Search until we find the best weapon with ammo
@@ -4682,19 +4917,24 @@ Weapon *BotController::FindWeaponWithAmmo(Weapon *exclude)
             continue;
         }
 
-        if (next->GetRank() < bestrank) {
-            continue;
-        }
-
         if (!next->HasAmmo(FIRE_PRIMARY)) {
             continue;
         }
-
+        if (from && m_enemy.visible) {
+            float weight = BotLearn::Active().EquipmentWeight(from, BotCapture::WeaponVariant(next), range);
+            total += weight;
+            if (weight > 0 && BotRandom(total) < weight) {
+                learned = next;
+            }
+        }
+        if (next->GetRank() < bestrank) {
+            continue;
+        }
         bestweapon = (Weapon *)next;
         bestrank   = bestweapon->GetRank();
     }
 
-    return bestweapon;
+    return learned ? learned : bestweapon;
 }
 
 Weapon *BotController::FindMeleeWeapon()

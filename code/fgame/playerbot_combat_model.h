@@ -104,6 +104,14 @@ namespace BotLearn
         float     support = 0, confidence = 0;
     };
 
+    // Use the same short contact history for human examples and autonomous throws.
+    constexpr int FragMemoryMs = 1800;
+
+    inline bool RecentFragContact(int now, int seen)
+    {
+        return seen >= 0 && now >= seen && now - seen <= FragMemoryMs;
+    }
+
     // Distances use the same bands as combat gestures. Timing is in milliseconds,
     // angular speed and acceleration in degrees/s and degrees/s².
     using AimKey                    = std::pair<uint32_t, uint8_t>;
@@ -130,7 +138,14 @@ namespace BotLearn
         bool Ready() const { return speed.weight >= 6 || scatter.weight >= 8; }
     };
 
+    // A zero source denotes a checked primary frag launch. Other entries
+    // count observed changes from a specific weapon to another variant.
+    using EquipmentKey = std::tuple<uint32_t, uint32_t, uint8_t>;
+    constexpr size_t MaxEquipment = 512;
     struct Model {
+        std::map<EquipmentKey, float> equipment;
+        float EquipmentWeight(uint32_t from, uint32_t to, float range) const;
+
         uint64_t                   rules = 0, generation = 0, elapsed = 0;
         std::map<Key, Bucket>      buckets;
         std::vector<Cluster>       styles;
@@ -158,6 +173,7 @@ namespace BotLearn
 
         struct Session {
             std::map<AimKey, AimStats> aimSamples;
+            std::map<EquipmentKey, unsigned> equipmentSamples;
             PlaceSession               places;
             std::array<unsigned, 2>    paceSamples {};
             std::map<Key, Pending>     pending;

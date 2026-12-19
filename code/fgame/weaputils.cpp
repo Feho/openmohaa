@@ -1943,7 +1943,7 @@ Projectile *ProjectileAttack(
     proj->angles          = dir.toAngles();
     proj->charge_fraction = fraction;
     proj->weap            = weap;
-    proj->captureShot = BotCapture::Fire(owner, weap, true);
+    proj->captureShot = BotCapture::Fire(owner, weap, true, BotCapture::PrimaryFrag(projectileModel.c_str()));
 
     if (!real_speed) {
         if (proj->projFlags & P_CHARGE_SPEED) {

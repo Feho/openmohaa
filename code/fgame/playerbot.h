@@ -327,6 +327,8 @@ struct BotCombatState {
     int    attackTime           = 0;        // When attack state should expire
     int    attackStopAimTime    = 0;        // When to stop aiming at last known position
     int    lastSeenTime         = 0;        // When enemy was last seen
+    SafePtr<Sentient> fragTarget;
+    int fragUntil = 0, fragPressed = 0, nextFrag = 0, nextHiddenFrag = 0;
     BotLearn::Reaction                        reaction;
     BotLearn::Motion                          motion;
     BotLearn::Aim                             aim;
@@ -945,6 +947,9 @@ private:
     DelegateHandle delegateHandle_spawned;
 
 private:
+    Weapon *ChooseFrag(Weapon *current);
+    bool HasFragContact() const;
+    bool FragAngles(Vector& angles);
     Weapon *FindWeaponWithAmmo(Weapon *exclude = nullptr);
     Weapon *FindMeleeWeapon(void);
     void    UseWeaponWithAmmo(void);
@@ -1101,6 +1106,7 @@ public:
 
     void Think();
 
+    bool AllowFragLaunch(const Vector& start, const Vector& forward);
     void Spawned(void);
 
     void Killed(const Event& ev);

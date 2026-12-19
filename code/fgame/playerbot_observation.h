@@ -8,6 +8,8 @@ class Vector;
 
 namespace BotCapture
 {
+    bool PrimaryFrag(const char *model);
+    bool AllowFrag(Entity *owner, const Vector& start, const Vector& forward);
     int  WeaponVariant(Weapon *weapon);
     void Frame();
     void Reset();
@@ -19,7 +21,7 @@ namespace BotCapture
     void Objective(int targets, int bombs);
     void Damage(Entity *victim, Entity *attacker, Entity *inflictor, float damage, int cause);
     void Death(Player *victim, Entity *attacker, Entity *inflictor, int cause);
-    Shot Fire(Entity *owner, Weapon *weapon, bool projectile);
+    Shot Fire(Entity *owner, Weapon *weapon, bool projectile, bool fragLaunch = false);
     void Impact(const Shot& shot, const Vector& position);
     void Events(bool enabled);
     void Inspect(const Window& window);

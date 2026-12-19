@@ -97,6 +97,7 @@ namespace BotCapture
         Relation relation = Relation::Unknown;
         // Local IDs start at 1 for the human observer. Zero means unknown.
         uint16_t source = 0, target = 0;
+        bool     fragLaunch = false;
         bool     owned             = true;
         float    interactionWeight = 0;
     };
@@ -134,7 +135,7 @@ namespace BotCapture
         void   Disconnect(size_t slot);
         Record New(int time, Kind kind);
         void   Observe(Actor observer, Record record, Actor source, Actor target = {}, bool trigger = false);
-        Shot   Fire(int time, Actor source, int weapon, bool projectile);
+        Shot   Fire(int time, Actor source, int weapon, bool projectile, bool fragLaunch = false);
         void   Outcome(
               int         time,
               Kind        kind,

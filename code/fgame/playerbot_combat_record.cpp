@@ -103,7 +103,7 @@ namespace BotCapture
         track.entries.push_back({record, source, target});
     }
 
-    Shot Recorder::Fire(int time, Actor self, int weapon, bool projectile)
+    Shot Recorder::Fire(int time, Actor self, int weapon, bool projectile, bool fragLaunch)
     {
         if (!Live(self)) {
             return {};
@@ -111,6 +111,7 @@ namespace BotCapture
         Shot shot {self, ++nextAttack, weapon};
         if (self.source == Source::Human) {
             auto record         = New(time, Kind::Shot);
+            record.fragLaunch = projectile && fragLaunch;
             record.attack       = shot.id;
             record.state.weapon = shot.weapon;
             Observe(self, record, self, {}, true);

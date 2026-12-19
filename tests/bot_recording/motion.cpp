@@ -237,6 +237,52 @@ static void EquipmentObservations()
             observed = true;
         }
         CHECK(observed);
+        if (action == Action::Switch) {
+            Learner learner;
+            learner.candidate.rules = 42;
+            r.kind                  = Kind::Shot;
+            r.attack                = 1;
+            r.fragLaunch            = true;
+            w.records.push_back(r);
+            learner.Accumulate(w);
+            const auto& model = learner.candidate;
+            CHECK(model.EquipmentWeight(123, 456, 400) == .5f);
+            CHECK(model.EquipmentWeight(456, 123, 400) == 0);
+            CHECK(model.EquipmentWeight(123, 456, 1200) == 0);
+            CHECK(model.EquipmentWeight(0, 456, 400) == .5f);
+            // Lost contact can teach throws, never a new visible focus.
+            auto hidden = w;
+            hidden.records.back().time = FragMemoryMs;
+            Learner memory;
+            memory.candidate.rules = 42;
+            memory.Accumulate(hidden);
+            CHECK(memory.candidate.EquipmentWeight(0, 456, 400) == .25f);
+            for (auto& o : ExtractEpisodes(hidden)) {
+                if (o.action == Action::Fire) {
+                    CHECK(!o.focus && o.key.phase != Phase::Exposure);
+                }
+            }
+            hidden.records.back().time++;
+            memory.Accumulate(hidden);
+            CHECK(memory.candidate.EquipmentWeight(0, 456, 400) == .25f);
+            hidden.records.back().time = 700;
+            hidden.records[1].cue.visible = 0;
+            memory.Accumulate(hidden);
+            CHECK(memory.candidate.EquipmentWeight(0, 456, 400) == .25f);
+            w.records.back().fragLaunch = false;
+            learner.Accumulate(w);
+            CHECK(model.EquipmentWeight(0, 456, 400) == .5f);
+            for (auto& entry : w.records) {
+                entry.owned = false;
+            }
+            learner.Accumulate(w);
+            CHECK(model.EquipmentWeight(123, 456, 400) == 1);
+            Model restored;
+            CHECK(Decode(Encode(model), 42, restored));
+            CHECK(restored.equipment == model.equipment);
+            learner.candidate.equipment[{123, 123, 2}] = 1;
+            CHECK(!Decode(Encode(model), 42, restored));
+        }
     }
 }
 
@@ -396,8 +442,25 @@ static void Diagonals()
     CHECK(away.Advance(-45, 10, now) == -45 && away.Advance(-45, 10, now + 1000) == 0);
 }
 
+static void Frags()
+{
+    CHECK(!RecentFragContact(100, -1) && !RecentFragContact(100, 101));
+    CHECK(RecentFragContact(1900, 100) && !RecentFragContact(1901, 100));
+    CHECK(!FragArc::Solve(450, 0, 800));
+    CHECK(!FragArc::Solve(1800, 0, 800));
+    CHECK(!FragArc::Solve(1500, 240, 1500));
+    CHECK(!FragArc::Solve(800, 0, 0));
+    for (float height : {-100.f, 0.f, 100.f}) {
+        auto arc = FragArc::Solve(900, height, 800);
+        CHECK(arc && arc->duration < 2.4f);
+        CHECK(std::abs(FragArc::Height(arc->elevation, arc->duration, 800) - height) < .1f);
+        CHECK(std::abs(900 * std::cos(arc->elevation) * arc->duration - 900) < .1f);
+    }
+}
+
 int main()
 {
+    Frags();
     Diagonals();
     SustainedPosture();
     EquipmentObservations();

@@ -354,6 +354,7 @@ public:
     int        GetStartAmmo(firemode_t mode);
     int        GetMaxAmmo(firemode_t mode);
     str        GetAmmoType(firemode_t mode);
+    const char *PrimaryProjectile() const { return projectileModel[FIRE_PRIMARY].c_str(); }
     firetype_t GetFireType(firemode_t mode);
     void       SetAmmoType(Event *ev);
     void       SetAmmoAmount(int amount, firemode_t mode);

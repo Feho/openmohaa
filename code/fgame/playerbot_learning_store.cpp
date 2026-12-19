@@ -57,6 +57,17 @@ namespace BotLearn
                 rows.Float(v);
             }
         }
+        if (model.equipment.size() > MaxEquipment) {
+            return {};
+        }
+        Writer choices;
+        for (const auto& [key, count] : model.equipment) {
+            choices.Put(std::get<0>(key), 4);
+            choices.Put(std::get<1>(key), 4);
+            choices.Put(std::get<2>(key), 1);
+            choices.Float(count);
+        }
+        OutputSection equipment {11, uint32_t(model.equipment.size()), choices, true};
         Writer aim;
         for (auto [key, stats] : model.aiming) {
             aim.Put(key.first, 4);
@@ -106,11 +117,11 @@ namespace BotLearn
                 ModelKind,
                 {
                     metadata, contexts, {6, 1, library},
-                      distributions, cells, info, aiming
+                      distributions, cells, info, aiming, equipment
             }
             );
         }
-        return WriteContainer(ModelKind, {metadata, contexts, distributions, cells, info, aiming});
+        return WriteContainer(ModelKind, {metadata, contexts, distributions, cells, info, aiming, equipment});
     }
 
     bool Decode(std::string_view bytes, uint64_t rules, Model& result)
@@ -118,7 +129,11 @@ namespace BotLearn
         Sections sections {};
         if (!rules
             || !OpenContainer(
-                bytes, ModelKind, (1 << 1) | (1 << 7) | (1 << 9), sections, (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10)
+                bytes,
+                ModelKind,
+                (1 << 1) | (1 << 7) | (1 << 9),
+                sections,
+                (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 11)
             )
             || sections[1].count != 1 || sections[9].count != 1 || sections[7].count > MaxBuckets) {
             return false;
@@ -130,6 +145,24 @@ namespace BotLearn
         Model model;
         if (sections[6].bytes.data() && (sections[6].count != 1 || !model.gestures.Decode(sections[6].bytes, rules))) {
             return false;
+        }
+        if (sections[11].bytes.data()) {
+            Reader choices {sections[11].bytes};
+            if (sections[11].count > MaxEquipment) {
+                return false;
+            }
+            for (unsigned i = 0; i < sections[11].count; ++i) {
+                EquipmentKey key {choices.Get(4), choices.Get(4), choices.Get(1)};
+                auto [from, to, band] = key;
+                float count           = choices.Float();
+                if (!to || from == to || !band || band > 3 || !(count > 0 && count <= 4096)
+                    || !model.equipment.emplace(key, count).second) {
+                    return false;
+                }
+            }
+            if (!choices.Done()) {
+                return false;
+            }
         }
         if (sections[10].bytes.data()) {
             Reader aim {sections[10].bytes};

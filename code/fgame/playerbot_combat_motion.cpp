@@ -222,3 +222,35 @@ namespace BotLearn
         return out;
     }
 } // namespace BotLearn
+
+namespace BotLearn
+{
+    float FragArc::Height(float elevation, float t, float gravity)
+    {
+        return t * (900.f * std::sin(elevation) + 250.f - .4f * gravity * t);
+    }
+
+    std::optional<FragArc> FragArc::Solve(float horizontal, float height, float gravity)
+    {
+        if (!SafeDistance(horizontal) || horizontal > 1600 || !(gravity > 0) || std::abs(height) > 256) {
+            return {};
+        }
+        // First crossing gives the low arc. Reject unreachable targets and
+        // arrivals too close to the stock multiplayer fuse.
+        float lo = -.8f, hi = .65f;
+        for (int i = 0; i < 16; ++i) {
+            float angle = (lo + hi) * .5f;
+            float time  = horizontal / (900 * std::cos(angle));
+            if (Height(angle, time, gravity) < height) {
+                lo = angle;
+            } else {
+                hi = angle;
+            }
+        }
+        float time = horizontal / (900 * std::cos(hi));
+        if (!(time < 2.4f && std::abs(Height(hi, time, gravity) - height) < 1.f)) {
+            return {};
+        }
+        return FragArc {hi, time};
+    }
+} // namespace BotLearn

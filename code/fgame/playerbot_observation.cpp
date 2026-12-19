@@ -323,6 +323,12 @@ namespace BotCapture
         }
     } // namespace
 
+    bool PrimaryFrag(const char *model)
+    {
+        return !Q_stricmp(model, "models/projectiles/M2FGrenade_primary.tik")
+            || !Q_stricmp(model, "models/projectiles/steilhandgranate_primary.tik");
+    }
+
     int WeaponVariant(Weapon *weapon)
     {
         return weapon ? Variant(weapon) : 0;
@@ -507,7 +513,7 @@ namespace BotCapture
         recorder.Observe(self, event, self, {}, (event.state.pressed & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT)) != 0);
     }
 
-    Shot Fire(Entity *owner, Weapon *weapon, bool projectile)
+    Shot Fire(Entity *owner, Weapon *weapon, bool projectile, bool fragLaunch)
     {
         if (!Enabled() || !weapon) {
             return {};
@@ -519,7 +525,7 @@ namespace BotCapture
         if (self.source == Source::Human && !Controlled(static_cast<Player *>(owner))) {
             return {};
         }
-        return recorder.Fire(level.inttime, self, Variant(weapon), projectile);
+        return recorder.Fire(level.inttime, self, Variant(weapon), projectile, fragLaunch);
     }
 
     DirectAttack::DirectAttack(Entity *owner, Weapon *weapon)

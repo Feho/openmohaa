@@ -70,6 +70,12 @@ namespace BotLearn
         return it == aiming.end() ? AimStats {} : it->second;
     }
 
+    float Model::EquipmentWeight(uint32_t from, uint32_t to, float range) const
+    {
+        auto it = equipment.find({from, to, AimContext(to, range).second});
+        return it == equipment.end() ? 0.f : it->second;
+    }
+
     void Learner::Accumulate(const BotCapture::Window& window)
     {
         if (!window.session.key || window.session.source != BotCapture::Source::Human || !candidate.rules
@@ -93,6 +99,22 @@ namespace BotLearn
                 continue;
             }
             session.weight += weight;
+            // Count a launch once, even when it also emits Engage or Cover.
+            if ((obs.focus && obs.key.phase == Phase::Exposure)
+                || (obs.key.phase == Phase::Lost && obs.key.range && obs.action == Action::Fire)) {
+                const auto&    r    = window.records[obs.record];
+                const uint32_t from = obs.action == Action::Switch ? obs.key.weapon : 0;
+                if ((from || (obs.action == Action::Fire && r.fragLaunch)) && r.state.weapon) {
+                    EquipmentKey key {from, r.state.weapon, obs.key.range};
+                    if ((candidate.equipment.size() < MaxEquipment || candidate.equipment.contains(key))
+                        && session.equipmentSamples[key] < 8) {
+                        ++session.equipmentSamples[key];
+                        auto& count = candidate.equipment[key];
+                        count       = std::min(4096.f, count + weight);
+                        ++accepted;
+                    }
+                }
+            }
             if (obs.pace != Pace::Generic) {
                 const size_t context = obs.key.phase == Phase::Investigate;
                 auto&        samples = session.paceSamples[context];

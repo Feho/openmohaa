@@ -67,3 +67,15 @@ namespace BotLearn
         MotionRequest Advance(const Model&, Query, const MotionFrame&, uint32_t& seed, const Clearance&, const Sight&);
     };
 } // namespace BotLearn
+
+namespace BotLearn
+{
+    // Stock M2F and Steilhandgranate primary projectile TIKs use the same
+    // fixed launch speed, vertical impulse and gravity multiplier.
+    struct FragArc {
+        float elevation, duration;
+        static std::optional<FragArc> Solve(float horizontal, float height, float gravity);
+        static float Height(float elevation, float t, float gravity);
+        static bool SafeDistance(float distance) { return distance > 480.f; }
+    };
+}

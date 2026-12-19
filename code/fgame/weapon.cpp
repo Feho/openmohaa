@@ -1423,7 +1423,10 @@ void Weapon::Shoot(Event *ev)
 
         switch (firetype[mode]) {
         case FT_PROJECTILE:
-            ProjectileAttack(pos, forward, owner, projectileModel[mode], charge_fraction, 0, this);
+            if (!BotCapture::PrimaryFrag(projectileModel[mode].c_str())
+                || BotCapture::AllowFrag(owner, pos, forward)) {
+                ProjectileAttack(pos, forward, owner, projectileModel[mode], charge_fraction, 0, this);
+            }
             break;
         case FT_LANDMINE:
             PlaceLandmine(pos, owner, projectileModel[mode], this);
