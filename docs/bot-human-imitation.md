@@ -471,10 +471,12 @@ Spectated BAR bots flicked left and right instead of holding leans. In generatio
 
 Players often hold forward and a strafe key together, to round a corner or look elsewhere. In generation 29, two thirds of the BAR strafing time was 35–60° away from the view. Bots almost never did this. Only 3 of 30 untargeted BAR strafes passed the playback limits, because a diagonal leaves the path by more than 48 units.
 
-- [x] `Posture` can now choose a diagonal run on ordinary paths. The bot keeps its path and turns its view by the recorded angle for the recorded time, so it presses forward and a strafe key. Strafes under 600 ms are not used, since turning the view for them would shake it. Their share of time is left out too.
-- [x] The bot looks to the more open side and stops looking at a nearby wall. `GlideView` turns at most 150° per second. When the path bends towards the view, the view stays still and the body turns under it. `g_bot_run_gaze 0` disables this.
-- [x] Three runs of eight BAR bots on `dm/mohdm4` per build, about 14–16 bot minutes of patrol movement each, with the same seeds. Time spent running at least 35° away from the view rose from 14–17% to 26–29%. Mean view speed was 60–65 degrees per second before and 63–67 after. Sudden turns stayed at 65–71 per minute.
-- [ ] Judge the result visually. Short strafe taps around obstacles are still not reproduced.
+During patrol and investigation, the view follows the path between recorded gestures unless another aim directive takes priority. Learned leans still apply. Keep `g_bot_run_gaze 1` to use the recorded view during travel gestures.
+
+The earlier `GlideView` experiment converted sustained strafes into sideways looks between gestures. Spectators saw frequent turns even in narrow corridors and small rooms, so the controller no longer applies those offsets.
+
+- [x] Three runs of eight BAR bots on `dm/mohdm4` per build during the experiment, about 14–16 bot minutes of patrol movement each, with the same seeds. Time spent running at least 35° away from the view rose from 14–17% to 26–29%. Mean view speed was 60–65 degrees per second before and 63–67 after. Sudden turns stayed at 65–71 per minute.
+- [ ] Check in spectator mode that bots look ahead between gestures in corridors and small rooms while retaining recorded turns during gestures.
 
 ### Local visual playtest
 

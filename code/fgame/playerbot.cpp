@@ -2941,7 +2941,7 @@ BotLearn::MotionRequest BotController::AdvanceTravel(bool investigate)
     Vector                pos = controlledEnt->origin;
     BotLearn::TravelFrame frame {
         level.inttime, level.intframetime, {pos.x, pos.y, pos.z},
-          dir.toYaw(), sv_runspeed->value, m_posture.Current(level.inttime), m_posture.Busy(level.inttime)
+          dir.toYaw(), sv_runspeed->value, m_posture.Current(level.inttime), m_posture.Leaning(level.inttime)
     };
     if (g_bot_debug_reaction->integer >= 2 && level.inttime >= m_debugTravelTime) {
         gi.Printf("BOT %d travel variant=%u phase=%d\n", controlledEnt->entnum, q.weapon, int(q.key.phase));
@@ -2979,32 +2979,6 @@ bool BotController::AdvancePosture(BotLearn::Phase phase, bool travelling)
         );
         if (hit.startsolid || hit.fraction < 1) {
             m_posture.Straighten();
-        }
-    }
-    if (m_posture.Glide()) {
-        // Look where there is something to see, such as into the next corner. Never run along staring at a wall.
-        const Vector eye  = controlledEnt->EyePosition();
-        const float  path = movement.GetCurrentPathDirection().toYaw();
-        auto         open = [&](float angle)
-        {
-            Vector ahead;
-            Vector(0, path + angle, 0).AngleVectors(&ahead);
-            return 256.f
-                 * G_Trace(eye, vec_zero, vec_zero, eye + ahead * 256.f, controlledEnt, MASK_SOLID, false, "BotGlide")
-                       .fraction;
-        };
-        float seen = open(m_posture.Glide());
-        if (m_posture.Fresh(level.inttime)) {
-            const float other = open(-m_posture.Glide());
-            if (other > 1.5f * seen) {
-                m_posture.MirrorGlide();
-                seen = other;
-            }
-            if (seen < 128) {
-                m_posture.EndGlide();
-            }
-        } else if (seen < 64) {
-            m_posture.EndGlide();
         }
     }
     return true;
@@ -3456,14 +3430,9 @@ BotResolvedCommand BotController::ResolveIntents(
 
     if (ordinaryPath && movement.IsMoving() && !resolved.travel.id && !tactical.lockPosition && !m_idle.pausing
         && !IsScriptControlled() && !controlledEnt->GetLadder()) {
-        const bool posture = AdvancePosture(TravelPhase(investigating), true);
-        if (posture) {
+        // Between travel gestures, keep the learned lean without turning the view for a sidestep.
+        if (AdvancePosture(TravelPhase(investigating), true)) {
             resolved.leanDir = m_posture.Lean();
-        }
-        if (g_bot_run_gaze->integer && resolved.aimType == BotAimDirective::AimAlongPath) {
-            resolved.glide = m_glide.Advance(
-                posture ? m_posture.Glide() : 0, movement.GetCurrentPathDirection().toYaw(), level.inttime
-            );
         }
     }
 
@@ -3991,7 +3960,7 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         break;
     case BotAimDirective::TravelAngles:
     case BotAimDirective::AimAlongPath:
-        AimAtAimNode(command.glide);
+        AimAtAimNode();
         break;
     case BotAimDirective::SetAngles:
         rotation.SetTargetAngles(command.aimAngles);
@@ -4937,7 +4906,7 @@ AimAtAimNode
 Make the bot face toward the current path
 ====================
 */
-void BotController::AimAtAimNode(float offset)
+void BotController::AimAtAimNode()
 {
     if (!movement.IsMoving()) {
         return;
@@ -4953,7 +4922,6 @@ void BotController::AimAtAimNode(float offset)
         Vector targetAngles;
         targetAngles   = movement.GetCurrentPathDirection().toAngles();
         targetAngles.x = 0;
-        targetAngles.y = AngleMod(targetAngles.y + offset);
         rotation.SetTargetAngles(targetAngles);
     }
 }

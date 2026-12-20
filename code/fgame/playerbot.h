@@ -813,7 +813,6 @@ struct BotResolvedCommand {
     BotLearn::MotionRequest motion;
     Weapon                 *switchTo    = nullptr;
     bool switchEmpty = false;
-    float glide = 0; // View angle away from the path
     BotEngagementMode  engagementMode;
     BotTacticalMode    tacticalMode;
     BotHazardMode      hazardMode;
@@ -843,7 +842,6 @@ struct BotResolvedCommand {
         motion = {};
         switchTo            = nullptr;
         switchEmpty = false;
-        glide = 0;
         engagementMode      = BotEngagementMode::None;
         tacticalMode        = BotTacticalMode::None;
         hazardMode          = BotHazardMode::None;
@@ -928,7 +926,6 @@ private:
     BotLearn::Patrol m_patrol;
     BotLearn::Travel m_travel;
     BotLearn::Posture m_posture;
-    BotLearn::GlideView m_glide;
     std::optional<Vector> m_debugWaypoint;
     int m_debugTravelTime = 0;
     BotLearn::MotionRequest AdvanceTravel(bool investigate);
@@ -1070,7 +1067,7 @@ public:
     void UpdateBotStates(void);
     void CheckReload(void);
 
-    void AimAtAimNode(float offset = 0);
+    void AimAtAimNode();
 
     /**
      * @brief Warn the bot of a sound.
