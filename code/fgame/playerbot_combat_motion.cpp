@@ -51,13 +51,13 @@ namespace BotLearn
             key.range    = q.features.range < 256 ? 1 : q.features.range < 1024 ? 2 : 3;
             key.pressure = f.hit ? 2 : 1;
             float gate   = draw();
-            // Reloads and switches keep their learned rate. They can run without an example.
+            // Switches are handled by the equipment controller, independently of motion.
             constexpr uint32_t wanted = Mask(
                 Action::Hold, Action::Advance, Action::Retreat, Action::Strafe, Action::Duck, Action::Lean, Action::Fire
             );
             q.key.action = model.SampleTransition(key, gate, draw(), wanted, model.gestures.Usable(q));
-            if (q.key.action == Action::None || q.key.action == Action::Jump || q.key.action == Action::Turn
-                || (f.posture && q.key.action == Action::Lean)) {
+            if (q.key.action == Action::None || q.key.action == Action::Switch || q.key.action == Action::Jump
+                || q.key.action == Action::Turn || (f.posture && q.key.action == Action::Lean)) {
                 return {};
             }
             q.features.previous = last;
@@ -79,7 +79,7 @@ namespace BotLearn
                     return Fail(f.now);
                 }
                 // A reload can outlast the capture window. Use the transition without borrowing any movement.
-                if (q.key.action == Action::Reload || q.key.action == Action::Switch) {
+                if (q.key.action == Action::Reload) {
                     nextSearch = f.now + 1500;
                     MotionRequest request;
                     request.equipment = q.key.action;
@@ -142,11 +142,7 @@ namespace BotLearn
                     out.equipment = Action::Reload;
                 }
             }
-            // Switch observations name the entry gun only. Request an inventory choice once.
-            if (last == Action::Switch) {
-                out.equipment = Action::Switch;
-            }
-            if (last == Action::Reload || last == Action::Switch) {
+            if (last == Action::Reload) {
                 out.pauseFire = true;
             }
             if (plan->next == plan->gesture.steps.size()) {
@@ -225,30 +221,31 @@ namespace BotLearn
 
 namespace BotLearn
 {
-    float FragArc::Height(float elevation, float t, float gravity)
+    float FragArc::Height(float elevation, float t, float gravity, FragPhysics physics)
     {
-        return t * (900.f * std::sin(elevation) + 250.f - .4f * gravity * t);
+        return t * (physics.speed * std::sin(elevation) + physics.lift - .5f * physics.gravityScale * gravity * t);
     }
 
-    std::optional<FragArc> FragArc::Solve(float horizontal, float height, float gravity)
+    std::optional<FragArc> FragArc::Solve(float horizontal, float height, float gravity, FragPhysics physics)
     {
-        if (!SafeDistance(horizontal) || horizontal > 1600 || !(gravity > 0) || std::abs(height) > 256) {
+        if (!physics.Valid() || !SafeDistance(horizontal) || horizontal > 1600 || !(gravity > 0)
+            || std::abs(height) > 256) {
             return {};
         }
         // First crossing gives the low arc. Reject unreachable targets and
-        // arrivals too close to the stock multiplayer fuse.
+        // arrivals too close to the multiplayer fuse.
         float lo = -.8f, hi = .65f;
         for (int i = 0; i < 16; ++i) {
             float angle = (lo + hi) * .5f;
-            float time  = horizontal / (900 * std::cos(angle));
-            if (Height(angle, time, gravity) < height) {
+            float time  = horizontal / (physics.speed * std::cos(angle));
+            if (Height(angle, time, gravity, physics) < height) {
                 lo = angle;
             } else {
                 hi = angle;
             }
         }
-        float time = horizontal / (900 * std::cos(hi));
-        if (!(time < 2.4f && std::abs(Height(hi, time, gravity) - height) < 1.f)) {
+        float time = horizontal / (physics.speed * std::cos(hi));
+        if (!(physics.InFlight(time) && std::abs(Height(hi, time, gravity, physics) - height) < 1.f)) {
             return {};
         }
         return FragArc {hi, time};

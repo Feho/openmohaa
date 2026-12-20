@@ -257,7 +257,9 @@ namespace BotLearn
             bool   visible  = contact && recent(contact->time, 200);
             bool   focused  = visible && !recent(contested, 200);
             bool   pressure = recent(underFire, 600);
-            bool   lost     = contact && !visible && recent(contact->time, 1800);
+            bool   lost     = contact && !visible
+                     && (recent(contact->time, 1800)
+                         || (r.fragLaunch && action == Action::Fire && RecentFragContact(now, contact->time)));
             bool   combat   = visible || lost || pressure || recent(fired, 600);
             Source against  = combat || recent(sound, 1200) || recent(resolved, 2000) ? opponent : Source::Unknown;
             if (action == Action::Fire && hits.contains(r.attack)) {
@@ -303,6 +305,9 @@ namespace BotLearn
                      size_t(&r - window.records.data()),
                      focused ? size_t(contact - window.records.data()) + 1 : 0}
                 );
+                if (action == Action::Switch) {
+                    result.back().outgoingClip = pose->clip;
+                }
                 if (!combat && r.kind == Kind::Sample && (phase == Phase::Travel || phase == Phase::Investigate)) {
                     result.back().pace = ObservedPace(s);
                 }

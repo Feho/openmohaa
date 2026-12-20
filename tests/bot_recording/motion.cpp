@@ -131,7 +131,7 @@ static void Equipment()
     CHECK(reload.Tick(150).equipment == Action::None);
     for (bool clip : {true, false}) {
         Fixture swap(Action::Switch, Phase::Exposure, clip);
-        CHECK(swap.Tick(0).equipment == Action::Switch);
+        CHECK(swap.Tick(0).equipment == Action::None && !swap.motion.Active());
         CHECK(swap.Tick(50).equipment == Action::None);
     }
     Fixture fire(Action::Fire);
@@ -201,6 +201,7 @@ static void EquipmentObservations()
         r.source            = 1;
         r.state.grounded    = true;
         r.state.weapon      = 123;
+        r.state.clip        = 4;
         r.state.weaponClass = 4;
         w.records.push_back(r);
         r.kind        = Kind::Contact;
@@ -214,6 +215,7 @@ static void EquipmentObservations()
         if (action == Action::Switch) {
             r.kind              = Kind::Switch;
             r.state.weapon      = 456;
+            r.state.clip        = 8;
             r.state.weaponClass = 1;
         } else {
             r.kind            = Kind::Reload;
@@ -248,6 +250,25 @@ static void EquipmentObservations()
             const auto& model = learner.candidate;
             CHECK(model.EquipmentWeight(123, 456, 400) == .5f);
             CHECK(model.EquipmentWeight(456, 123, 400) == 0);
+            CHECK(model.SwitchWeight(123, 456, 400, 4, false) == .5f);
+            CHECK(model.SwitchWeight(123, 456, 400, 4, true) == .125f);
+            CHECK(model.SwitchWeight(123, 456, 400, 8, false) == 0);
+            CHECK(model.SwitchWeight(123, 456, 400, 0, false) == 0);
+            CHECK(model.SwitchWeight(123, 456, 1500, 4, false) == 0);
+            CHECK(model.SwitchChance({4, 123, Phase::Engage}, .5f) > 0);
+            CHECK(model.SwitchChance({4, 123, Phase::Engage}, 24) == .35f);
+            SwitchRequest pending {123, 456, 100};
+            CHECK(pending.CanIssue(123, 100, true, false));
+            CHECK(!pending.CanIssue(123, 100, false, true));
+            CHECK(pending.CanIssue(123, 150, false, true));
+            CHECK(!pending.CanIssue(123, 150, false, false));
+            CHECK(!pending.CanIssue(456, 150, true, false));
+            CHECK(!pending.CanIssue(123, 600, true, false));
+            CHECK(pending.Active(123, 599) && !pending.Active(456, 599) && !pending.Active(123, 600));
+            Model legacy;
+            legacy.rules     = 42;
+            legacy.equipment = model.equipment;
+            CHECK(legacy.SwitchWeight(123, 456, 400, 0, true) == .5f);
             CHECK(model.EquipmentWeight(123, 456, 1200) == 0);
             CHECK(model.EquipmentWeight(0, 456, 400) == .5f);
             // Lost contact can teach throws, never a new visible focus.
@@ -262,6 +283,11 @@ static void EquipmentObservations()
                     CHECK(!o.focus && o.key.phase != Phase::Exposure);
                 }
             }
+            hidden.records.back().fragLaunch = false;
+            for (const auto& o : ExtractEpisodes(hidden)) {
+                CHECK(o.action != Action::Fire || o.key.phase != Phase::Lost);
+            }
+            hidden.records.back().fragLaunch = true;
             hidden.records.back().time++;
             memory.Accumulate(hidden);
             CHECK(memory.candidate.EquipmentWeight(0, 456, 400) == .25f);
@@ -279,7 +305,9 @@ static void EquipmentObservations()
             CHECK(model.EquipmentWeight(123, 456, 400) == 1);
             Model restored;
             CHECK(Decode(Encode(model), 42, restored));
-            CHECK(restored.equipment == model.equipment);
+            CHECK(restored.equipment == model.equipment && restored.switches == model.switches);
+            legacy.switches[{123, 456, 2, 2, 2}] = 10;
+            CHECK(!Decode(Encode(legacy), 42, restored));
             learner.candidate.equipment[{123, 123, 2}] = 1;
             CHECK(!Decode(Encode(model), 42, restored));
         }
@@ -445,15 +473,41 @@ static void Diagonals()
 static void Frags()
 {
     CHECK(!RecentFragContact(100, -1) && !RecentFragContact(100, 101));
-    CHECK(RecentFragContact(1900, 100) && !RecentFragContact(1901, 100));
-    CHECK(!FragArc::Solve(450, 0, 800));
-    CHECK(!FragArc::Solve(1800, 0, 800));
-    CHECK(!FragArc::Solve(1500, 240, 1500));
-    CHECK(!FragArc::Solve(800, 0, 0));
+    CHECK(RecentFragContact(8100, 100) && !RecentFragContact(8101, 100));
+    FragMemory memory;
+    CHECK(!memory.Confidence(100));
+    memory.seen = 100;
+    CHECK(!memory.Confidence(99) && memory.Confidence(2100) == 1);
+    CHECK(memory.Confidence(2101) == .8f && memory.Confidence(4100) == .8f);
+    CHECK(memory.Confidence(4101) == .5f && memory.Confidence(6100) == .5f);
+    CHECK(memory.Confidence(6101) == .25f && memory.Confidence(8100) == .25f);
+    CHECK(!memory.Confidence(8101));
+    memory.running = true;
+    CHECK(memory.Confidence(4100) == .25f && !memory.Confidence(4101));
+    memory.heard = 3900;
+    CHECK(memory.Confidence(4101) == .8f && !memory.Confidence(8101));
+    memory.running = false;
+    memory.covered = true;
+    CHECK(memory.Confidence(12100) == .25f && !memory.Confidence(12101));
+    memory.heard = 12099;
+    CHECK(memory.Confidence(12100) == .8f && !memory.Confidence(12101));
+    const FragPhysics stock {900, 250, .8f, 3};
+    const FragPhysics pn {1000, 250, .8f, 4};
+    CHECK(!FragArc::Solve(450, 0, 800, stock));
+    CHECK(!FragArc::Solve(900, 0, 800, {}));
+    CHECK(!stock.InFlight(2.5f) && pn.InFlight(2.5f));
+    CHECK(FragArc::Recovery(false) < FragArc::Recovery(true));
+    auto modArc   = FragArc::Solve(900, 0, 800, pn);
+    auto stockArc = FragArc::Solve(900, 0, 800, stock);
+    CHECK(modArc && stockArc && modArc->duration < stockArc->duration);
+    CHECK(std::abs(FragArc::Height(modArc->elevation, modArc->duration, 800, pn)) < .1f);
+    CHECK(!FragArc::Solve(1800, 0, 800, stock));
+    CHECK(!FragArc::Solve(1500, 240, 1500, stock));
+    CHECK(!FragArc::Solve(800, 0, 0, stock));
     for (float height : {-100.f, 0.f, 100.f}) {
-        auto arc = FragArc::Solve(900, height, 800);
+        auto arc = FragArc::Solve(900, height, 800, stock);
         CHECK(arc && arc->duration < 2.4f);
-        CHECK(std::abs(FragArc::Height(arc->elevation, arc->duration, 800) - height) < .1f);
+        CHECK(std::abs(FragArc::Height(arc->elevation, arc->duration, 800, stock) - height) < .1f);
         CHECK(std::abs(900 * std::cos(arc->elevation) * arc->duration - 900) < .1f);
     }
 }

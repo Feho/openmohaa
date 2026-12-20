@@ -82,7 +82,7 @@ namespace BotRecording
         uint32_t         count = 0;
     };
 
-    using Sections = std::array<Section, 12>;
+    using Sections = std::array<Section, 13>;
 
     std::string WriteContainer(uint16_t kind, std::initializer_list<OutputSection> sections);
     bool

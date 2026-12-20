@@ -84,6 +84,7 @@ namespace BotLearn
         Traits traits;
         size_t record = 0, focus = 0;
         Pace   pace = Pace::Generic;
+        int    outgoingClip = -1;
     };
 
     std::vector<Observation> ExtractEpisodes(const BotCapture::Window& window);
@@ -104,13 +105,35 @@ namespace BotLearn
         float     support = 0, confidence = 0;
     };
 
-    // Use the same short contact history for human examples and autonomous throws.
-    constexpr int FragMemoryMs = 1800;
+    // Recordings have no reliable cover classification. Use the ordinary horizon.
+    constexpr int FragMemoryMs = 8000;
 
     inline bool RecentFragContact(int now, int seen)
     {
         return seen >= 0 && now >= seen && now - seen <= FragMemoryMs;
     }
+
+    struct FragMemory {
+        int  seen = -1, heard = -1, readyAt = 0;
+        bool running = false, covered = false;
+
+        float Confidence(int now) const
+        {
+            if (seen < 0 || now < seen || now - seen > (covered ? 12000 : FragMemoryMs)) {
+                return 0;
+            }
+            // Sound can refresh the estimate within the sighting's lifetime only.
+            const bool sound = heard > seen && heard <= now;
+            int        age   = now - (sound ? heard : seen);
+            if (running) {
+                age *= 2;
+            }
+            if (age > FragMemoryMs && !covered) {
+                return 0;
+            }
+            return age <= 2000 ? (sound ? .8f : 1.f) : age <= 4000 ? .8f : age <= 6000 ? .5f : .25f;
+        }
+    };
 
     // Distances use the same bands as combat gestures. Timing is in milliseconds,
     // angular speed and acceleration in degrees/s and degrees/s².
@@ -142,7 +165,18 @@ namespace BotLearn
     // count observed changes from a specific weapon to another variant.
     using EquipmentKey = std::tuple<uint32_t, uint32_t, uint8_t>;
     constexpr size_t MaxEquipment = 512;
+    using SwitchKey               = std::tuple<uint32_t, uint32_t, uint8_t, uint8_t, uint8_t>;
+    constexpr size_t MaxSwitches  = 2048;
+
+    constexpr uint8_t ClipBand(int clip)
+    {
+        return clip < 0 ? 0 : clip == 0 ? 1 : clip <= 5 ? 2 : 3;
+    }
+
     struct Model {
+        std::map<SwitchKey, float>    switches;
+        float                         SwitchWeight(uint32_t from, uint32_t to, float range, int clip, bool hit) const;
+        float                         SwitchChance(Key key, float evidence) const;
         std::map<EquipmentKey, float> equipment;
         float EquipmentWeight(uint32_t from, uint32_t to, float range) const;
 

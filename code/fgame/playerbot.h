@@ -327,8 +327,19 @@ struct BotCombatState {
     int    attackTime           = 0;        // When attack state should expire
     int    attackStopAimTime    = 0;        // When to stop aiming at last known position
     int    lastSeenTime         = 0;        // When enemy was last seen
+    // Retained across ClearEnemy, never used for firearm aim or search.
+    SafePtr<Sentient> fragContact;
+    BotLearn::FragMemory fragMemory;
+    Vector fragPoint = vec_zero;
+    bool fragStationary = false;
     SafePtr<Sentient> fragTarget;
+    BotLearn::FragPhysics fragPhysics;
+    BotLearn::SwitchRequest fragRequest;
+    bool fragIssued = false, fragLaunched = false;
     int fragUntil = 0, fragPressed = 0, nextFrag = 0, nextHiddenFrag = 0;
+    BotLearn::SwitchRequest                   pendingSwitch;
+    int                                       nextSwitchCheck = 0;
+    uint32_t                                  issuedSwitch    = 0;
     BotLearn::Reaction                        reaction;
     BotLearn::Motion                          motion;
     BotLearn::Aim                             aim;
@@ -685,6 +696,7 @@ struct BotPerceptionSnapshot {
 
 struct BotCombatIntent {
     BotLearn::MotionRequest motion;
+    Weapon                 *switchTo    = nullptr;
     bool switchEmpty = false;
     BotEngagementMode  mode;
     BotMoveRequestType moveType;
@@ -708,6 +720,7 @@ struct BotCombatIntent {
     void reset()
     {
         motion = {};
+        switchTo            = nullptr;
         switchEmpty = false;
         mode                = BotEngagementMode::None;
         moveType            = BotMoveRequestType::None;
@@ -798,6 +811,7 @@ struct BotResolvedCommand {
     BotLearn::Pace          pace = BotLearn::Pace::Generic;
     BotLearn::MotionRequest travel;
     BotLearn::MotionRequest motion;
+    Weapon                 *switchTo    = nullptr;
     bool switchEmpty = false;
     float glide = 0; // View angle away from the path
     BotEngagementMode  engagementMode;
@@ -827,6 +841,7 @@ struct BotResolvedCommand {
     void reset()
     {
         motion = {};
+        switchTo            = nullptr;
         switchEmpty = false;
         glide = 0;
         engagementMode      = BotEngagementMode::None;
@@ -947,10 +962,13 @@ private:
     DelegateHandle delegateHandle_spawned;
 
 private:
+    void RefreshFragMemory();
+    void PrepareFrag(BotPerceptionSnapshot& snapshot);
     Weapon *ChooseFrag(Weapon *current);
     bool HasFragContact() const;
     bool FragAngles(Vector& angles);
-    Weapon *FindWeaponWithAmmo(Weapon *exclude = nullptr);
+    Weapon *FindWeaponWithAmmo();
+    Weapon *AdvanceWeaponSwitch(Weapon *current);
     Weapon *FindMeleeWeapon(void);
     void    UseWeaponWithAmmo(void);
     void    ApplyProfilePrimaryWeapon(bool force = false);

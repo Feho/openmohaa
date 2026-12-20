@@ -9,6 +9,24 @@ namespace BotLearn
         bool Permitted() const { return engaged && !hazard && !sequence && !anchored && !scripted && !ladder; }
     };
 
+    struct SwitchRequest {
+        uint32_t             from = 0, to = 0;
+        static constexpr int Lifetime = 500;
+        int                  started  = 0;
+
+        bool Active(uint32_t weapon, int now) const
+        {
+            return to && weapon == from && now >= started && now - started < Lifetime;
+        }
+
+        // Release attack for one frame before asking the engine to holster a firing weapon.
+        // Looping fire animations need not send a DoneFiring event.
+        bool CanIssue(uint32_t weapon, int now, bool ready, bool firing) const
+        {
+            return Active(weapon, now) && (ready || (firing && now > started));
+        }
+    };
+
     struct MotionFrame {
         int   now = 0, dt = 0;
         float x = 0, y = 0, bearing = 0, view = 0, speed = 0;
@@ -70,12 +88,25 @@ namespace BotLearn
 
 namespace BotLearn
 {
-    // Stock M2F and Steilhandgranate primary projectile TIKs use the same
-    // fixed launch speed, vertical impulse and gravity multiplier.
-    struct FragArc {
-        float elevation, duration;
-        static std::optional<FragArc> Solve(float horizontal, float height, float gravity);
-        static float Height(float elevation, float t, float gravity);
-        static bool SafeDistance(float distance) { return distance > 480.f; }
+    struct FragPhysics {
+        float speed = 0, lift = 0, gravityScale = 0, life = 0;
+
+        bool Valid() const
+        {
+            return speed > 0 && speed <= 10000 && gravityScale > 0 && gravityScale <= 10 && lift >= -2000
+                && lift <= 2000 && life > .6f && life <= 60;
+        }
+
+        bool InFlight(float t) const { return t > 0 && t < life - .6f; }
     };
-}
+
+    struct FragArc {
+        float                         elevation, duration;
+        static std::optional<FragArc> Solve(float horizontal, float height, float gravity, FragPhysics physics);
+        static float                  Height(float elevation, float t, float gravity, FragPhysics physics);
+
+        static bool SafeDistance(float distance) { return distance > 480.f; }
+
+        static int Recovery(bool launched) { return launched ? 10000 : 1500; }
+    };
+} // namespace BotLearn

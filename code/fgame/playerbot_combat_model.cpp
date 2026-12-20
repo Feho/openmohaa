@@ -76,6 +76,34 @@ namespace BotLearn
         return it == equipment.end() ? 0.f : it->second;
     }
 
+    float Model::SwitchWeight(uint32_t from, uint32_t to, float range, int clip, bool hit) const
+    {
+        const auto  band  = AimContext(from, range).second;
+        const float total = EquipmentWeight(from, to, range);
+        auto        it    = switches.lower_bound({from, to, band, 0, 0});
+        float       score = 0, contextual = 0;
+        for (; it != switches.end(); ++it) {
+            const auto [source, dest, distance, ammo, pressure] = it->first;
+            if (source != from || dest != to || distance != band) {
+                break;
+            }
+            contextual += it->second;
+            if (ammo == ClipBand(clip) || !ammo) {
+                score += it->second * (pressure == (hit ? 2 : 1) ? 1.f : .25f);
+            }
+        }
+        // Snapshots from before contextual learning retain their observed pairs.
+        return score + std::max(0.f, total - contextual);
+    }
+
+    float Model::SwitchChance(Key key, float evidence) const
+    {
+        auto  estimate = Query(key);
+        float rate     = estimate.confidence * estimate.probability[size_t(Action::Switch)];
+        // Exact pairs also apply while engaging, even when the phase has no switch clips.
+        return std::min(.35f, std::max(rate, .04f * evidence));
+    }
+
     void Learner::Accumulate(const BotCapture::Window& window)
     {
         if (!window.session.key || window.session.source != BotCapture::Source::Human || !candidate.rules
@@ -110,7 +138,16 @@ namespace BotLearn
                         && session.equipmentSamples[key] < 8) {
                         ++session.equipmentSamples[key];
                         auto& count = candidate.equipment[key];
-                        count       = std::min(4096.f, count + weight);
+                        const float increment = std::min(weight, 4096.f - count);
+                        count += increment;
+                        if (from && increment > 0) {
+                            SwitchKey detail {
+                                from, r.state.weapon, obs.key.range, ClipBand(obs.outgoingClip), obs.key.pressure
+                            };
+                            if (candidate.switches.size() < MaxSwitches || candidate.switches.contains(detail)) {
+                                candidate.switches[detail] += increment;
+                            }
+                        }
                         ++accepted;
                     }
                 }

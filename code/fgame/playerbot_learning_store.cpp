@@ -57,9 +57,20 @@ namespace BotLearn
                 rows.Float(v);
             }
         }
-        if (model.equipment.size() > MaxEquipment) {
+        if (model.equipment.size() > MaxEquipment || model.switches.size() > MaxSwitches) {
             return {};
         }
+        Writer pairs;
+        for (const auto& [key, count] : model.switches) {
+            auto [from, to, range, ammo, pressure] = key;
+            pairs.Put(from, 4);
+            pairs.Put(to, 4);
+            pairs.Put(range, 1);
+            pairs.Put(ammo, 1);
+            pairs.Put(pressure, 1);
+            pairs.Float(count);
+        }
+        OutputSection switches {12, uint32_t(model.switches.size()), pairs, true};
         Writer choices;
         for (const auto& [key, count] : model.equipment) {
             choices.Put(std::get<0>(key), 4);
@@ -117,11 +128,11 @@ namespace BotLearn
                 ModelKind,
                 {
                     metadata, contexts, {6, 1, library},
-                      distributions, cells, info, aiming, equipment
+                      distributions, cells, info, aiming, equipment, switches
             }
             );
         }
-        return WriteContainer(ModelKind, {metadata, contexts, distributions, cells, info, aiming, equipment});
+        return WriteContainer(ModelKind, {metadata, contexts, distributions, cells, info, aiming, equipment, switches});
     }
 
     bool Decode(std::string_view bytes, uint64_t rules, Model& result)
@@ -133,7 +144,7 @@ namespace BotLearn
                 ModelKind,
                 (1 << 1) | (1 << 7) | (1 << 9),
                 sections,
-                (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 11)
+                (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 11) | (1 << 12)
             )
             || sections[1].count != 1 || sections[9].count != 1 || sections[7].count > MaxBuckets) {
             return false;
@@ -161,6 +172,27 @@ namespace BotLearn
                 }
             }
             if (!choices.Done()) {
+                return false;
+            }
+        }
+        if (sections[12].bytes.data()) {
+            Reader pairs {sections[12].bytes};
+            if (sections[12].count > MaxSwitches) {
+                return false;
+            }
+            auto remaining = model.equipment;
+            for (unsigned i = 0; i < sections[12].count; ++i) {
+                SwitchKey key {pairs.Get(4), pairs.Get(4), pairs.Get(1), pairs.Get(1), pairs.Get(1)};
+                auto [from, to, range, ammo, pressure] = key;
+                float count                            = pairs.Float();
+                auto  parent                           = remaining.find({from, to, range});
+                if (!from || ammo > 3 || !pressure || pressure > 2 || parent == remaining.end()
+                    || !(count > 0 && count <= parent->second) || !model.switches.emplace(key, count).second) {
+                    return false;
+                }
+                parent->second -= count;
+            }
+            if (!pairs.Done()) {
                 return false;
             }
         }
