@@ -157,7 +157,7 @@ The maximum number of bots that investigate sounds coming from the same area at 
 
 #### Description
 
-The maximum distance at which a bot investigates a sound. Other bots within this distance only glance toward it.
+The maximum distance at which a bot investigates a sound. Bots that notice a sound without investigating it can glance toward it while stationary.
 
 ### `g_bot_instamsg_chance`
 
@@ -272,7 +272,7 @@ Set to `0` to make bots ignore the learned human model: gestures, aim parameters
 
 ### Running gaze and stationary looks
 
-With `g_bot_run_gaze 1` (default), an accepted travel gesture can guide the view along an ordinary path. Between gestures, the bot can also run diagonally while looking to the side, as often and as long as the recorded player. Otherwise it looks along its path. Set `g_bot_run_gaze 0` to keep the view on the path during gestures too. The bot still follows its path, investigates sounds and reacts to threats. Movement gestures can still run.
+With `g_bot_run_gaze 1` (default), an accepted travel gesture can guide the view along an ordinary path. Between gestures, a patrolling or investigating bot looks along its path. Sounds and remembered positions can change the destination without turning the camera away from the path. Set `g_bot_run_gaze 0` to keep the view on the path during gestures too. The bot still follows its path, investigates sounds and reacts to threats. Movement gestures can still run. Full sequence playback retains the recorded view.
 
 At a patrol stop, `g_bot_look_clips 1` (default) lets the bot use a stationary look from an automatic human patrol recording. If no clip fits, it looks toward likely activity or scans nearby. A short corner stop starts by looking along the new path.
 

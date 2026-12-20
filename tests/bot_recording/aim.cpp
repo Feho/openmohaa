@@ -15,6 +15,10 @@ using namespace BotLearn;
     } while (false)
 
 using View = BotAimDirective;
+static_assert(BotCanGlanceAtSound(false, false));
+static_assert(!BotCanGlanceAtSound(true, false));
+static_assert(!BotCanGlanceAtSound(false, true));
+static_assert(!BotCanGlanceAtSound(true, true));
 static_assert(BotProfileScatter(true, View::AimAtPoint));
 static_assert(!BotProfileScatter(false, View::AimAtPoint));
 static_assert(!BotProfileScatter(true, View::PlayAngles));

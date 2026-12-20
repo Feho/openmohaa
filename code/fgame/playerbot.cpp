@@ -2097,22 +2097,14 @@ void BotController::ResolveInvestigationTarget(void)
 
 void BotController::SetInvestigationAim(BotCombatIntent& intent, bool lookAtSound)
 {
-    // targetPos may be on the ground, look at the height of the sound instead
-    const Vector lookPos(m_curious.targetPos.x, m_curious.targetPos.y, m_curious.heardPos.z);
-    const bool   moving = movement.IsMoving() || intent.moveType != BotMoveRequestType::None;
-
-    if (moving && !lookAtSound) {
-        const Vector delta = lookPos - controlledEnt->origin;
-
-        if (delta.lengthXYSquared() < Square(BOT_INVESTIGATE_MIN_AIM_DIST)
-            || !controlledEnt->CanSee(lookPos, m_profile.spotPeripheralFov, 2048, false)) {
-            intent.aimType = BotAimDirective::AimAlongPath;
-            return;
-        }
+    if (!lookAtSound && !BotCanGlanceAtSound(movement.IsMoving(), intent.moveType != BotMoveRequestType::None)) {
+        intent.aimType = BotAimDirective::AimAlongPath;
+        return;
     }
 
+    // The listening stop uses the height of the sound, even when the target is on the ground.
     intent.aimType   = BotAimDirective::AimAtPoint;
-    intent.aimTarget = lookPos;
+    intent.aimTarget = Vector(m_curious.targetPos.x, m_curious.targetPos.y, m_curious.heardPos.z);
 }
 
 void BotController::AdvanceInvestigation(BotCombatIntent& intent)
@@ -2466,11 +2458,11 @@ void BotController::TraceRun()
     m_lookTrace.run.push_back(point);
 }
 
-// Short look toward a sound without changing movement. ResolveIntents decides whether it is applied.
+// Only start a sound glance at rest. ResolveIntents ends it when a new path starts.
 void BotController::GlanceToward(const Vector& lookPos)
 {
     if (level.inttime < m_reaction.nextGlanceTime || m_reaction.lookUntil > level.inttime || IsInvestigating()
-        || m_combat.attackTime > level.inttime || m_sequence.IsActive()) {
+        || m_combat.attackTime > level.inttime || m_sequence.IsActive() || movement.IsMoving()) {
         return;
     }
 
@@ -3213,13 +3205,9 @@ BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPer
         }
     }
 
-    Vector beliefPos = beliefMap.GetHighestBeliefPos(controlledEnt->origin);
-    if (beliefPos != vec_zero && controlledEnt->CanSee(beliefPos, m_profile.spotPeripheralFov, 2048, false)) {
-        intent.aimType   = BotAimDirective::AimAtPoint;
-        intent.aimTarget = beliefPos;
-    } else {
-        intent.aimType = BotAimDirective::AimAlongPath;
-    }
+    // Memory chooses patrol destinations without pulling the view off the path.
+    intent.aimType = BotAimDirective::AimAlongPath;
+    const Vector beliefPos = beliefMap.GetHighestBeliefPos(controlledEnt->origin);
 
     if (movement.WasGivenUp()) {
         // The movement layer gave up after repeated blocks on the previous
@@ -3372,6 +3360,13 @@ BotResolvedCommand BotController::ResolveIntents(
         resolved.reload  = false;
     } else if (combat.motion.id) {
         m_combat.motion.Interrupt();
+    }
+
+    // Drop a pending sound glance before it can override the path or interrupt a travel gesture.
+    // Damage reactions stop movement and retain their own aim.
+    if (m_reaction.lookUntil > level.inttime && m_reaction.moveClearReason == BotMoveClearReason::None
+        && !BotCanGlanceAtSound(movement.IsMoving(), resolved.moveType != BotMoveRequestType::None)) {
+        m_reaction.clearLook();
     }
 
     // Idle patrol always has an aim, so a short look has to replace it to be visible at all.
