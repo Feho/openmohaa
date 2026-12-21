@@ -26,6 +26,8 @@ allowlist_output="$(
             || fn == "BotController::Spawned"
     }
 
+    FNR == 1 { current_function = "" }
+
     match($0, /BotController::[A-Za-z0-9_]+[[:space:]]*\(/) {
         current_function = substr($0, RSTART, RLENGTH)
         sub(/[[:space:]]*\($/, "", current_function)
@@ -41,7 +43,7 @@ allowlist_output="$(
     END {
         exit violations ? 1 : 0
     }
-    ' code/fgame/playerbot.cpp
+    ' code/fgame/playerbot*.cpp
 )"
 allowlist_status=$?
 

@@ -7,6 +7,7 @@
 //  sightings. Beliefs decay over time without
 //  reinforcement. Used to drive idle patrol, pre-aiming, and curious state.
 
+#include "playerbot_spatial.h"
 #include "g_local.h"
 #include "playerbot_beliefs.h"
 #include "gamecvars.h"
@@ -45,7 +46,7 @@ bool BotBeliefMap::ResolveInvestigatePos(const Vector& centroid, Vector& investi
         Vector start(sample.x, sample.y, m_vWorldMaxs.z + traceMargin);
         Vector end(sample.x, sample.y, m_vWorldMins.z - traceMargin);
 
-        trace_t trace = G_Trace(
+        trace_t trace = BotSpatial::Trace(
             start,
             vec_zero,
             vec_zero,

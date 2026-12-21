@@ -298,3 +298,7 @@ playtest map="dm/mohdm4" bots="8" port="12214":
         +set g_bot_autorecord 1 \
         +set g_bot_debug_reaction 0 +set g_bot_debug_state 0 \
         +botlearn status +botlearn validate 2>&1 | tee "$SERVER_HOME/server.log"
+
+# Run the isolated TDM benchmark. Use --survey for tactical patrols or --cover for combat cover.
+test-bot-server bots="8" map="dm/mohdm4" +args="": bots server-build
+    timeout 120 python3 misc/test-bot-server.py "{{bots}}" "{{map}}" {{args}}

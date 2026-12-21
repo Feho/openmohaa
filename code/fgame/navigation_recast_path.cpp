@@ -256,25 +256,24 @@ bool RecastPather::TestPath(const Vector& start, const Vector& end, const PathSe
     ConvertGameToRecastCoord(start, recastStart);
     ConvertGameToRecastCoord(end, recastEnd);
 
-    dtPolyRef nearestStartRef, nearestEndRef;
+    dtPolyRef nearestStartRef = 0, nearestEndRef = 0;
     vec3_t    nearestStartPt, nearestEndPt;
-    navigationMap.GetNavMeshQuery()->findNearestPoly(
-        recastStart, DETOUR_EXTENT, filter, &nearestStartRef, nearestStartPt
-    );
-    navigationMap.GetNavMeshQuery()->findNearestPoly(recastEnd, DETOUR_EXTENT, filter, &nearestEndRef, nearestEndPt);
-
-    dtPolyRef polys[MAX_NPOLYS];
-    int       nPolys;
-    status = navigationMap.GetNavMeshQuery()->findPath(
-        nearestStartRef, nearestEndRef, nearestStartPt, nearestEndPt, filter, polys, &nPolys, 256
-    );
-
-    if (!(status & DT_SUCCESS)) {
-        // Invalid path
+    const auto *query = navigationMap.GetNavMeshQuery();
+    if (dtStatusFailed(query->findNearestPoly(recastStart, DETOUR_EXTENT, filter, &nearestStartRef, nearestStartPt))
+        || !nearestStartRef
+        || dtStatusFailed(query->findNearestPoly(recastEnd, DETOUR_EXTENT, filter, &nearestEndRef, nearestEndPt))
+        || !nearestEndRef) {
         return false;
     }
 
-    return true;
+    dtPolyRef polys[MAX_NPOLYS];
+    int       nPolys = 0;
+    status = navigationMap.GetNavMeshQuery()->findPath(
+        nearestStartRef, nearestEndRef, nearestStartPt, nearestEndPt, filter, polys, &nPolys, ARRAY_LEN(polys)
+    );
+
+    // Detour also reports success for partial paths to disconnected surfaces.
+    return dtStatusSucceed(status) && nPolys > 0 && polys[nPolys - 1] == nearestEndRef;
 }
 
 static bool overOffmeshConnection(

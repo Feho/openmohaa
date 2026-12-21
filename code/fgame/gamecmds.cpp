@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // gamecmds.cpp: Game commands
 //
 
+#include <charconv>
 #include "gamecmds.h"
 #include "playerbot_learning.h"
 #include "glb_local.h"
@@ -47,6 +48,31 @@ typedef struct {
     const char       *prefix;
     SafePtr<Listener> master;
 } commandmaster_t;
+
+static qboolean G_BotHistoryCommand(gentity_t *ent)
+{
+    if (ent) {
+        return qtrue;
+    }
+
+    int         slot = -1;
+    const char *arg  = gi.Argc() == 2 ? gi.Argv(1) : "";
+    const auto  end  = arg + strlen(arg);
+    const auto  id   = std::from_chars(arg, end, slot);
+    if (id.ec != std::errc{} || id.ptr != end || slot < 0 || slot >= game.maxclients) {
+        gi.Printf("Usage: bothistory <entnum>\n");
+        return qtrue;
+    }
+
+    auto entity = g_entities[slot].entity;
+    auto bot    = entity ? botManager.getControllerManager().findController(entity) : nullptr;
+    if (bot) {
+        bot->PrintHistory();
+    } else {
+        gi.Printf("No bot in slot %d.\n", slot);
+    }
+    return qtrue;
+}
 
 consolecmd_t G_ConsoleCmds[] = {
     //   command name       function             available in multiplayer?
@@ -76,6 +102,7 @@ consolecmd_t G_ConsoleCmds[] = {
     {"removebot",       G_RemoveBotCommand,   qfalse},
     {"botseq",          G_BotSeqCommand,      qtrue },
     {"botlearn",        G_BotLearnCommand,    qfalse},
+    {"bothistory",      G_BotHistoryCommand,  qfalse},
 #ifdef _DEBUG
     {"bot",             G_BotCommand,         qfalse},
 #endif

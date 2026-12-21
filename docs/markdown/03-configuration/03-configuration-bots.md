@@ -238,6 +238,18 @@ Bots use automatic human recordings from the current map and their own team. Eac
 
 Half the time the bot commits to the track, ignoring sounds and unseen damage. Otherwise it can break off to investigate a nearby threat or react to damage. Both modes yield to a visible enemy or nearby grenade. The original choice survives a rejoin. Explicit `botseq play` keeps its own playback rules.
 
+### Automatic tactical positions
+
+In team modes with bots and a valid Recast mesh, the server surveys reachable surfaces in the background. No map edits or human recordings are required. The survey checks standing clearance and compares eight horizontal sightlines with nearby obstacles behind the player and at crouch height. It samples up to four ground polygons per simulation frame. A shared, in-memory cache retains up to 4,096 candidates for this level. It starts empty on the next map, even if the underlying navigation mesh came from disk.
+
+When choosing an overwatch position, bots first query available team spots including authored points. If that fails, they can check up to two nearby survey candidates against current path availability and the usual sightline and score thresholds. A successful candidate enters the team's normal reservation and revalidation system. A bot can still use the original window search and ordinary patrol when there are no candidates. Legacy navigation skips the survey. Map-specific objective interactions still use the map script.
+
+### Server console checks
+
+- `botlearn status` includes the shared tactical candidate count and a completion flag. A zero flag means the survey has not finished or is inactive. These candidates are separate from learned places. Spatial totals and per-frame peaks count calls through the bots' trace and path-test interface. Reserved traces are worst-case allowances for optional work. Deferred batches did not fit the remaining allowance. Required movement and perception queries can exceed the optional budget.
+- `bothistory 4` prints up to 32 changes in the resolved decisions for the bot in entity slot 4, oldest first. Times are level milliseconds. The history covers engagement, tactical and hazard modes, movement clearing, movement and aim requests, script control and visible contact. It records requests after script overrides, before execution. Use the actual entity number, which can differ from the bot's displayed name.
+- `g_bot_debug_tactical_spots 1` logs the team and slot when a newly surveyed position is selected. Selection alone does not establish that the bot reached the position.
+
 ### Automatic observation
 
 The multiplayer server uses `g_bot_autorecord` for both in-memory observation and optional patrol files. The default is **1**. Set it to **0** to disable automatic capture, discard pending windows and cancel automatic takes. Manual recordings remain available.
@@ -285,6 +297,14 @@ The server learns turn speed, acceleration, time to first trigger press, trackin
 The controller uses profile rotation until it has six weighted speed samples or eight weighted scatter samples in the current context. It then steers toward a delayed sighting, estimates lateral movement and brakes as it approaches the target. Each parameter blends with the bot profile according to the available evidence. Combat movement clips supply movement and posture only. Before requesting primary bullet fire, the bot checks both axes of the final view against the apparent size of the visible target. Weapon spread, cooldowns and friendly fire checks still apply.
 
 With enough compatible human examples, bots can also strafe, crouch, lean, react to hits and pause between shots. A short move behind cover can lead to a peek and retreat. Bots check the route from their current position and abandon blocked steps. Script orders and grenade avoidance take priority.
+
+Bots can also seek cover during an engagement without demonstration data or map annotations. After recognizing a visible threat at least 128 units away, a bot may retreat at 35% health or less or with an empty magazine and ammunition available. During the second after registering damage, the thresholds widen to 65% health, a magazine at most one fifth full (rounded up), or a pistol, SMG or shotgun beyond 800 units. A bot at point-blank range keeps its ordinary combat options.
+
+The bot first checks whether ducking in place would help. It can also use a nearby surveyed post or a short lateral or backward move within 144 units. Each candidate needs a clear approach, supporting ground and a nearby obstruction between the last observed threat and both head and torso. The check estimates protection from one direction. It does not simulate bullet penetration or guarantee safety from another attacker.
+
+A retreat lasts up to 1.5 seconds, followed by up to 1.3 seconds in cover. Bots can keep firing during the approach if the weapon permits. They can request a legal reload once protected. A changed target or weapon, lost path, failed protection check, grenade avoidance, an active script or another higher-priority action can end the retreat. A completed or abandoned plan normally has a three-second cooldown. The bot continues ordinary combat when it cannot find cover.
+
+Set `g_bot_debug_tactical_spots 1` to see `cover start`, `cover sheltered` and `cover reloading` in the server console. The second message requires the intended posture and a fresh check at the bot's actual position. The third reports the weapon's reload state. Its `requested` flag indicates whether this maneuver issued a reload request.
 
 After losing sight, a bot can watch the last visible opening, pursue the last known position, try a side route, relocate after damage or briefly back away and wait. These choices work without training data. A search lasts at most 3.5 seconds from the last sighting and allows one alternate route. Two failed cover cycles stop further peeks against the current focus. Bots investigating a sound keep walking within 320 units after the initial walk timer expires.
 

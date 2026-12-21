@@ -1,4 +1,6 @@
+#include "playerbot_tactical_map.h"
 #include "playerbot_tactical_memory.h"
+#include "playerbot_spatial.h"
 
 #include "entity.h"
 #include "g_local.h"
@@ -42,34 +44,34 @@ void BotTacticalMemory::Cleanup()
     }
 }
 
-bool BotTacticalMemory::TryRecordSpot(const Vector& standPos, const Vector& lookDir, int teamnum, Entity *passEnt)
+int BotTacticalMemory::TryRecordSpot(const Vector& standPos, const Vector& lookDir, int teamnum, Entity *passEnt)
 {
     if (g_gametype->integer < GT_TEAM) {
-        return false;
+        return -1;
     }
 
     if (lookDir.lengthSquared() < Square(0.01f)) {
-        return false;
+        return -1;
     }
 
     float score;
     float reach;
 
     if (!EvaluateSpot(standPos, lookDir, passEnt, score, reach)) {
-        return false;
+        return -1;
     }
 
     if (score < g_bot_tactical_min_score->value || reach < g_bot_tactical_min_reach->value) {
-        return false;
+        return -1;
     }
 
     if (IsDuplicate(standPos, lookDir, teamnum)) {
-        return false;
+        return -1;
     }
 
     const int slot = FindLRUSlot(teamnum);
     if (slot < 0) {
-        return false;
+        return -1;
     }
 
     TacticalSpot& spot = m_spots[slot];
@@ -105,7 +107,7 @@ bool BotTacticalMemory::TryRecordSpot(const Vector& standPos, const Vector& look
         );
     }
 
-    return true;
+    return slot;
 }
 
 bool BotTacticalMemory::AddPinnedSpot(const Vector& standPos, const Vector& lookDir, int teamnum, Entity *passEnt)
@@ -168,7 +170,7 @@ bool BotTacticalMemory::AddPinnedSpot(const Vector& standPos, const Vector& look
     if (slot < 0) {
         gi.Printf(
             "BOT tactical: WARNING authored point at (%.0f, %.0f, %.0f) dropped -- team %d "
-            "already holds %d points, all pinned.\n",
+            "already holds %d points, all pinned or occupied.\n",
             standPos.x,
             standPos.y,
             standPos.z,
@@ -251,13 +253,35 @@ int BotTacticalMemory::QueryBestSpot(
             continue;
         }
 
-        if (!pather->TestPath(fromPos, spot.standPos, params)) {
+        if (!BotSpatial::CanReach(*pather, fromPos, spot.standPos, params)) {
             continue;
         }
 
         if (spot.score > bestScore) {
             bestScore = spot.score;
             bestIndex = i;
+        }
+    }
+
+    // Retain existing choices first. Survey candidates must pass the same live
+    // geometry and score checks as a spot observed during play.
+    if (bestIndex < 0) {
+        Vector stand, look;
+        for (int attempt = 0; attempt < 2 && BotTacticalMap::Nearby(fromPos, maxRadius, stand, look); ++attempt) {
+            if (IsDuplicate(stand, look, teamnum) || !BotSpatial::TryReserve(8)) {
+                continue;
+            }
+            if (!BotSpatial::CanReach(*pather, fromPos, stand, params)) {
+                continue;
+            }
+            bestIndex = TryRecordSpot(stand, look, teamnum, pathEnt);
+            if (bestIndex >= 0) {
+                bestScore = m_spots[bestIndex].score;
+                if (g_bot_debug_tactical_spots->integer) {
+                    gi.Printf("BOT tactical: selected map candidate team=%d slot=%d\n", teamnum, bestIndex);
+                }
+                break;
+            }
         }
     }
 
@@ -403,7 +427,7 @@ int BotTacticalMemory::FindLRUSlot(int teamnum) const
         // Pinned spots are authored and still count against the per-team budget, but they
         // are never eviction candidates -- otherwise a bot learning spots mid-round would
         // silently push out the map's hand-placed points.
-        if (spot.pinned) {
+        if (spot.pinned || spot.occupantEntNum != -1) {
             continue;
         }
 
@@ -446,7 +470,7 @@ bool BotTacticalMemory::EvaluateSpot(const Vector& standPos, const Vector& lookD
 
     for (unsigned int i = 0; i < ARRAY_LEN(traces); ++i) {
         Vector end = origin + traces[i].direction * traces[i].dist;
-        results[i] = G_Trace(origin, vec_zero, vec_zero, end, passEnt, MASK_SOLID, false, "BotTacticalMemory");
+        results[i] = BotSpatial::Sight(origin, end, passEnt, "BotTacticalMemory");
     }
 
     outReach = results[0].fraction * 4096.0f;

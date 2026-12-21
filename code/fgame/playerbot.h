@@ -25,9 +25,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "playerbot_combat_aim.h"
 #include "playerbot_combat_motion.h"
+#include "playerbot_cover.h"
 #include "playerbot_posture.h"
 #include "playerbot_travel.h"
 #include "playerbot_view.h"
+#include "playerbot_history.h"
+#include "playerbot_priority.h"
 #include "playerbot_attention.h"
 #include "playerbot_pace.h"
 #include "playerbot_tactics.h"
@@ -188,6 +191,7 @@ public:
     bool   ReachedMoveGoal() const;
     bool   CompletedMove() const;
     bool   IsMoving() const;
+    bool   HasRecentPathTo(const Vector& target, int maxAgeMs) const;
     bool   WasGivenUp() const;
     bool   IsPositionBanned(const Vector& pos) const;
     void   ClearBannedZones();
@@ -320,6 +324,21 @@ public:
 // Added in OPM
 //  Grouped state structs for BotController to prevent partial-reset bugs
 
+struct BotCoverState {
+    BotCover::Plan    plan;
+    SafePtr<Sentient> contact;
+    SafePtr<Weapon>   weapon;
+    Vector            goal            = vec_zero;
+    Vector            threat          = vec_zero;
+    bool              crouch          = false;
+    bool              reloadRequested = false;
+    bool              sheltered       = false;
+    bool              reloading       = false;
+    int               nextProbe       = 0;
+    int               nextCheck       = 0;
+    int               side            = 0;
+};
+
 /**
  * @brief Combat/attack state including aiming and firing behavior.
  */
@@ -357,6 +376,7 @@ struct BotCombatState {
     bool   standingStill        = false;    // Standing still to aim
     bool   crouching            = false;    // Currently crouching in combat
     bool   crouchDecided        = false;    // Whether crouch decision was made
+    BotCoverState cover;
     BotTactics::Search search;
     Vector searchGoal = vec_zero;
     SafePtr<Sentient> spotAwarenessEnemy = NULL;
@@ -511,48 +531,6 @@ struct BotLookTrace {
     std::vector<BotRunPoint>   run; // Running on patrol or to a sound
 
     void reset() { *this = BotLookTrace(); }
-};
-
-enum class BotEngagementMode {
-    None,
-    Attack,
-    Curious
-};
-
-enum class BotTacticalMode {
-    None,
-    Idle,
-    Objective,
-    Overwatch,
-    Sequence // Following a recorded sequence
-};
-
-enum class BotHazardMode {
-    None,
-    Grenade
-};
-
-enum class BotMoveRequestType {
-    None,
-    Clear,
-    MoveTo,
-    MoveNear,
-    AvoidPath
-};
-
-enum class BotMoveClearReason {
-    None,
-    ModeTransition,
-    AttackExpired,
-    CuriousExpired,
-    CombatStop,
-    InvestigateListen,
-    OverwatchAnchor,
-    IdlePause,
-    Reaction,
-    ScriptHold,
-    ScriptMoveComplete,
-    Sequence
 };
 
 enum class BotButtonAction {
@@ -946,6 +924,7 @@ private:
     int                   m_iLastPosDebugTime;
     int                   m_randomSeed;
     BotEngagementMode     m_engagementMode;
+    BotHistory::Ring      m_history;
     BotTacticalMode       m_tacticalMode;
     BotHazardMode         m_hazardMode;
     BotScriptControlState m_scriptControl;
@@ -1013,6 +992,7 @@ private:
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
     int         CombatReactionDelay(bool surprise, bool competing, Sentient *seen = nullptr);
     bool        FriendlyInLineOfFire() const;
+    bool        AdvanceCover(BotCombatIntent& intent, Weapon *weapon, bool permitted);
     void        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(BotTactics::Action action, int side);
     void        AdvanceSearch(BotCombatIntent& intent);
@@ -1137,6 +1117,7 @@ public:
 public:
     void    setControlledEntity(Player *player);
     Player *getControlledEntity() const;
+    void    PrintHistory() const;
 
 private:
     SafePtr<Player> controlledEnt;

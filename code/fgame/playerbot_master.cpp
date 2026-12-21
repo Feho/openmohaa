@@ -1,3 +1,5 @@
+#include "playerbot_spatial.h"
+#include "playerbot_tactical_map.h"
 #include "playerbot_observation.h"
 #include "playerbot.h"
 /*
@@ -59,6 +61,8 @@ void BotManager::Init()
 {
     botProfileManager.LoadProfiles("bots/profiles");
     botControllerManager.Init();
+    BotSpatial::Reset();
+    BotTacticalMap::Reset();
     m_tacticalMemory.Init();
     m_patrolTakes.Cleanup();
     m_nextTacticalRevalidateTime = level.inttime + 30000;
@@ -79,6 +83,11 @@ void BotManager::Frame()
     // Before the bots move, so that everybody is recorded after the last command and its result
     m_sequenceManager.Frame();
     botControllerManager.ThinkControllers();
+
+    // Give live combat checks first use of the optional trace budget.
+    if (g_gametype->integer >= GT_TEAM && botControllerManager.getControllers().NumObjects()) {
+        BotTacticalMap::Advance();
+    }
 
     if (level.inttime >= m_nextTacticalRevalidateTime) {
         m_tacticalMemory.RevalidateSpots(NULL);

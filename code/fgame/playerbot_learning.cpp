@@ -1,3 +1,5 @@
+#include "playerbot_spatial.h"
+#include "playerbot_tactical_map.h"
 #include "playerbot_learning.h"
 #include "playerbot_learning_store.h"
 #include "playerbot_observation.h"
@@ -209,6 +211,13 @@ namespace BotLearn
                 (unsigned long long)learner.skipped,
                 (unsigned long long)failures,
                 g_bot_use_learning->integer ? "using it" : "ignoring it"
+            );
+            const auto stats = BotSpatial::GetStats();
+            gi.Printf(
+                "botlearn: tactical map %d candidates complete %d, spatial traces %llu peak %u paths %llu peak %u "
+                "optional reserved %llu deferred %llu\n",
+                BotTacticalMap::Count(), int(BotTacticalMap::Complete()), stats.traces, stats.peakTraces,
+                stats.paths, stats.peakPaths, stats.reserved, stats.deferred
             );
         } else if (cmd == "stats") {
             Stats(atoi(gi.Argv(2)));

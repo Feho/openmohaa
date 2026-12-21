@@ -33,7 +33,8 @@ public:
     void Init();
     void Cleanup();
 
-    bool TryRecordSpot(const Vector& standPos, const Vector& lookDir, int teamnum, Entity *passEnt);
+    // Returns a slot index, or -1 if the position is unsuitable.
+    int TryRecordSpot(const Vector& standPos, const Vector& lookDir, int teamnum, Entity *passEnt);
 
     // Register an authored point from script. Unlike TryRecordSpot this bypasses the
     // score/reach quality gates -- a level designer's point is authoritative -- but still

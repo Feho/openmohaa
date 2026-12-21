@@ -1,3 +1,4 @@
+#include "playerbot_spatial.h"
 #include "playerbot_observation.h"
 #include "playerbot_learning.h"
 #include "g_local.h"
@@ -234,7 +235,7 @@ namespace BotCapture
                     continue;
                 }
                 for (int bit = 1; bit <= 2; bit *= 2) {
-                    const auto trace = G_Trace(
+                    const auto trace = BotSpatial::Trace(
                         eyes,
                         vec_zero,
                         vec_zero,
@@ -272,7 +273,7 @@ namespace BotCapture
                 const int side              = observer.exit++ % 4;
                 Vector    dir;
                 Vector(0, p->GetViewAngles()[YAW] + 90 * side, 0).AngleVectors(&dir);
-                const auto exitTrace = G_Trace(
+                const auto exitTrace = BotSpatial::Trace(
                     p->origin, p->mins, p->maxs, p->origin + dir * 64, p, MASK_PLAYERSOLID, false, "BotCapture::Exit"
                 );
                 ++traces;
@@ -285,7 +286,7 @@ namespace BotCapture
                 Vector right;
                 Vector(0, p->GetViewAngles()[YAW], 0).AngleVectors(nullptr, &right);
                 const Vector sideEye = eyes + right * (side % 2 ? 48.f : -48.f);
-                const auto   cover   = G_Trace(
+                const auto   cover   = BotSpatial::Trace(
                     sideEye, vec_zero, vec_zero, other->EyePosition(), p, MASK_SOLID, false, "BotCapture::Cover"
                 );
                 ++traces;

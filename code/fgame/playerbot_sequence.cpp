@@ -1,5 +1,6 @@
 // playerbot_sequence.cpp: Recording of a player's movement, and its playback by a bot
 
+#include "playerbot_spatial.h"
 #include "playerbot_observation.h"
 #include "playerbot_learning.h"
 #include "playerbot_sequence.h"
@@ -134,7 +135,7 @@ static bool IsOnGround(Player *player)
 static Door *FindBlockingDoor(Player *player, const Vector& direction)
 {
     const Vector  start = player->origin + Vector(0, 0, STEPSIZE);
-    const trace_t trace = G_Trace(
+    const trace_t trace = BotSpatial::Trace(
         start,
         player->mins,
         player->maxs - Vector(0, 0, STEPSIZE),

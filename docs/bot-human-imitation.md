@@ -478,6 +478,50 @@ The earlier `GlideView` experiment converted sustained strafes into sideways loo
 - [x] Three runs of eight BAR bots on `dm/mohdm4` per build during the experiment, about 14–16 bot minutes of patrol movement each, with the same seeds. Time spent running at least 35° away from the view rose from 14–17% to 26–29%. Mean view speed was 60–65 degrees per second before and 63–67 after. Sudden turns stayed at 65–71 per minute.
 - [ ] Check in spectator mode that bots look ahead between gestures in corridors and small rooms while retaining recorded turns during gestures.
 
+### Controller maintenance and server checks
+
+The frame pipeline and final command submission remain in `playerbot.cpp`. The same controller now defines its combat perception and engagement methods in `playerbot_combat.cpp`, sound and reaction methods in `playerbot_investigation.cpp`, patrol and overwatch methods in `playerbot_patrol.cpp`, grenade methods in `playerbot_grenades.cpp` and script controls in `playerbot_script.cpp`. The guarded build checks movement side effects across all `playerbot*.cpp` files.
+
+`BotPriority` holds the channel rules used by `ResolveIntents`. An active grenade escape owns movement even if combat also requests a destination. The script pass remains last. `BotHistory` records categorical changes after this pass. See the [server commands and survey settings](markdown/03-configuration/03-configuration-bots.md#automatic-tactical-positions).
+
+Use `BotSpatial` for direct bot collision traces and path availability tests. It records frame peaks and level totals. Reserve optional batches before running them. The 128-trace allowance is shared across the level each frame. Survey work takes at most 68 of these traces. Existing movement, perception and obstacle checks continue when the optional budget is exhausted. Separate engine sight tests, actual path construction and the internals of Detour are outside these counters.
+
+The survey interleaves polygon indices to cover more of a tile early. A 128 × 128 × 96 cell keeps a candidate with a long sightline and low or rear cover. These are geometric hints. Existing live team memory checks the path, reach, score, occupancy and reuse delay. Recast path tests reject partial paths. Overwatch approach checks include elevation and reuse a matching active route for up to 500 ms. A failed check or lost path triggers a fresh check on the next frame.
+
+Run the following checks after configuring a build with tests enabled.
+
+```sh
+just check-bots
+just test-bot-server 8 dm/mohdm4 --survey
+just test-bot-server 8
+just test-bot-server 16
+just test-bot-server 32
+```
+
+The server recipe uses Python 3, GNU timeout and the original Pak0–Pak5 archives. It runs offline at 20 Hz with a fresh temporary home, four human slots and capture off. It checks team joins, the candidate count and a decision history from slot 4. The survey variant makes every eligible patrol choice tactical. It requires a generated position to be selected and reports how many selected slots logged arrival. Encounters vary, so run several trials before drawing conclusions about play quality or performance.
+
+The timing sample uses 360 engine frames after the first 100 and all joins. The integer-millisecond `com_speeds` field `gm` includes the server simulation loop and ping updates. It can cover multiple simulation ticks and differs from the earlier timer around `ge->RunFrame`. The benchmark includes progressive survey work and does not wait for the full map to be scanned.
+
+#### Tactical survey verification
+
+The guarded build and 15 CTest suites passed. Accelerated offline TDM runs with eight bots completed the survey on `dm/mohdm3` (1,007 candidates), `dm/mohdm4` (1,480) and `dm/mohdm6` (466). The server switched from the first map to the third in the same process. A separate normal-speed `--survey` run on `dm/mohdm4` selected seven team slots and logged arrival at five during the check.
+
+The table reports one 360-frame sample per build and population on `dm/mohdm4` with default patrol settings and the Release build. The reference used the module from `e2fe81f6` with the same timing protocol and no checks for the new commands. All times are milliseconds. There was other activity on the host, including overlapping local server runs. These are smoke measurements. They cannot establish a speedup or a worst-case budget.
+
+| Bots | Reference mean | Reference p95 | Survey build mean | Survey build p95 | Survey build max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 | 0.38 | 1 | 0.49 | 1 | 2 |
+| 16 | 1.18 | 2 | 1.13 | 2 | 3 |
+| 32 | 2.54 | 4 | 2.30 | 3 | 5 |
+
+Human clients, scripted objectives, legacy navigation, expansions and custom maps remain unverified for this change.
+
+### Voluntary combat cover
+
+`playerbot_cover.h` owns the decision thresholds and approach, hold and cooldown timers. `playerbot_cover.cpp` uses the contact observed in `RefreshAttackState`, submits a combat intent and rechecks the chosen posture. `playerbot_cover_query.cpp` checks up to seven candidates against live geometry. Each attempt reserves at most eight traces, and a recheck reserves two. The shared directional masks in `playerbot_tactical_map.h` only suggest a candidate. The local search works with an empty cache. Combat decisions run before the background survey spends the remaining optional allowance.
+
+`just check-bots` includes the cover policy, query and tactical map fixtures. Run `just test-bot-server 32 dm/mohdm4 --cover` for an accelerated TDM check. It uses a 250 ms fixed time step per engine frame with 20 Hz simulation ticks and reports observed plans, confirmed shelter, crouching and reload states. It requires at least one confirmed shelter. Map layout and random encounters affect counts. Use the ordinary server recipe for timing.
+
 ### Local visual playtest
 
 Run `just playtest` from the repository root and connect with `connect 127.0.0.1:12214` in the client console. The recipe builds the bot module and dedicated server, then combines the original archives with the maps, mods, scripts and bot profiles from `~/dev/MOHAA_PN_server/main` in a temporary directory. It starts eight bots on `dm/mohdm4` in team deathmatch without forcing a profile. Use `just playtest dm/mohdm3 3` for three bots on another map. Set `MOHAA_DIR` to the directory containing `main` if the original archives are outside `~/MOHAA` and `~/dev`. Set `PLAYTEST_ASSETS` to override the PN server root. The recipe leaves the production server configuration inactive. Use `just server-clean` for the original archives alone.

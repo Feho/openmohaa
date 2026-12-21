@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "playerbot_combat_clips.h"
 #include "playerbot.h"
+#include "playerbot_spatial.h"
 #include "debuglines.h"
 #include "g_phys.h"
 
@@ -372,7 +373,7 @@ bool BotMovement::FindYieldDestination(const Vector& pushDirection, Vector& dest
     const int    traceMask = (MASK_PLAYERSOLID | CONTENTS_BOTCLIP) & ~CONTENTS_BODY;
     const Vector start     = controlledEntity->origin;
     const Vector end       = start + pushDirection * BOT_YIELD_DISTANCE;
-    const trace_t moveTrace = G_Trace(
+    const trace_t moveTrace = BotSpatial::Trace(
         start,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -390,7 +391,7 @@ bool BotMovement::FindYieldDestination(const Vector& pushDirection, Vector& dest
 
     const Vector midpoint     = start + (moveEnd - start) * 0.5f;
     const Vector groundOffset = Vector(0, 0, STEPSIZE * 2.0f);
-    const trace_t middleGround = G_Trace(
+    const trace_t middleGround = BotSpatial::Trace(
         midpoint,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -400,7 +401,7 @@ bool BotMovement::FindYieldDestination(const Vector& pushDirection, Vector& dest
         qtrue,
         "BotMovement::FindYieldDestination"
     );
-    const trace_t endGround = G_Trace(
+    const trace_t endGround = BotSpatial::Trace(
         moveEnd,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -467,8 +468,9 @@ void BotMovement::CheckEndPos(Entity *entity)
     start = m_pPath->GetDestination();
     end   = m_vTargetPos;
 
-    trace =
-        G_Trace(start, entity->mins, entity->maxs, end, entity, MASK_TARGETPATH, true, "BotController::CheckEndPos");
+    trace = BotSpatial::Trace(
+        start, entity->mins, entity->maxs, end, entity, MASK_TARGETPATH, true, "BotController::CheckEndPos"
+    );
 
     if (trace.fraction < 0.95f) {
         m_vTargetPos = trace.endpos;
@@ -510,7 +512,7 @@ void BotMovement::CheckJump(usercmd_t& botcmd)
     }
 
     // Check if the bot needs to jump
-    trace = G_Trace(
+    trace = BotSpatial::Trace(
         start,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -537,7 +539,7 @@ void BotMovement::CheckJump(usercmd_t& botcmd)
     }
 
     // Check if the bot can jump up
-    trace = G_Trace(
+    trace = BotSpatial::Trace(
         start,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -564,7 +566,7 @@ void BotMovement::CheckJump(usercmd_t& botcmd)
     );
 
     // Check if the bot can jump at the location
-    trace = G_Trace(
+    trace = BotSpatial::Trace(
         start, bounds[0], bounds[1], end, controlledEntity, MASK_PLAYERSOLID, false, "BotController::CheckJump"
     );
 
@@ -610,7 +612,7 @@ void BotMovement::CheckJumpOverEdge(usercmd_t& botcmd)
     }
 
     // Check if the bot needs to jump
-    trace = G_Trace(
+    trace = BotSpatial::Trace(
         start,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -633,7 +635,7 @@ void BotMovement::CheckJumpOverEdge(usercmd_t& botcmd)
     start = trace.endpos;
     end   = start - Vector(0, 0, STEPSIZE * 2);
 
-    trace = G_Trace(
+    trace = BotSpatial::Trace(
         start,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -656,7 +658,7 @@ void BotMovement::CheckJumpOverEdge(usercmd_t& botcmd)
     end = start + dir * controlledEntity->GetRunSpeed() / 2.0;
     end -= Vector(0, 0, STEPSIZE * 2);
 
-    trace = G_Trace(
+    trace = BotSpatial::Trace(
         start,
         controlledEntity->mins,
         controlledEntity->maxs,
@@ -1036,7 +1038,9 @@ void BotMovement::CalculateBestFrontAvoidance(
         //
         // Trace to the right
         //
-        trace = G_Trace(entityStepOrg, mins, maxs, start, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta");
+        trace = BotSpatial::Trace(
+            entityStepOrg, mins, maxs, start, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta"
+        );
 
         if (trace.startsolid || trace.fraction <= 0) {
             break;
@@ -1046,7 +1050,7 @@ void BotMovement::CalculateBestFrontAvoidance(
         start.z = step.z;
 
         // Make sure the bot can jump after falling
-        trace = G_Trace(
+        trace = BotSpatial::Trace(
             start,
             mins,
             maxs,
@@ -1071,9 +1075,11 @@ void BotMovement::CalculateBestFrontAvoidance(
         //
         // Trace from the right to the node
         //
-        trace = G_Trace(start, mins, maxs, targetOrg, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta");
+        trace = BotSpatial::Trace(
+            start, mins, maxs, targetOrg, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta"
+        );
         if (trace.fraction == 0) {
-            trace = G_Trace(
+            trace = BotSpatial::Trace(
                 start,
                 mins,
                 maxs,
@@ -1083,7 +1089,7 @@ void BotMovement::CalculateBestFrontAvoidance(
                 qtrue,
                 "GetCurrentDelta"
             );
-            trace = G_Trace(
+            trace = BotSpatial::Trace(
                 trace.endpos, mins, maxs, targetOrg, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta"
             );
         }
@@ -1152,7 +1158,9 @@ Vector BotMovement::FixDeltaFromCollision(const Vector& delta)
     target        = controlledEntity->origin + forward * maxDist;
     targetStepOrg = target + Vector(0, 0, STEPSIZE);
 
-    trace = G_Trace(stepOrg, mins, maxs, targetStepOrg, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta");
+    trace = BotSpatial::Trace(
+        stepOrg, mins, maxs, targetStepOrg, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta"
+    );
     if (trace.fraction < 1.0) {
         //
         // Try to use a flat plane instead
@@ -1167,8 +1175,9 @@ Vector BotMovement::FixDeltaFromCollision(const Vector& delta)
         targetXY        = controlledEntity->origin + forwardXY * maxDist + Vector(0, 0, STEPSIZE);
         targetStepOrgXY = targetXY + Vector(0, 0, STEPSIZE);
 
-        tmpTrace =
-            G_Trace(stepOrg, mins, maxs, targetStepOrgXY, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta");
+        tmpTrace = BotSpatial::Trace(
+            stepOrg, mins, maxs, targetStepOrgXY, controlledEntity, MASK_PLAYERSOLID, qtrue, "GetCurrentDelta"
+        );
 
         if (tmpTrace.fraction > trace.fraction) {
             trace   = tmpTrace;
@@ -1272,7 +1281,7 @@ bool BotMovement::CanMoveTo(Vector vPos)
     PathSearchParameter parameters;
     parameters.fallHeight = maxFallHeight;
     parameters.entity     = controlledEntity;
-    return m_pPath->TestPath(controlledEntity->origin, vPos, parameters);
+    return BotSpatial::CanReach(*m_pPath, controlledEntity->origin, vPos, parameters);
 }
 
 /*
@@ -1320,6 +1329,12 @@ Returns true if the bot has a current path
 bool BotMovement::IsMoving() const
 {
     return m_bPathing;
+}
+
+bool BotMovement::HasRecentPathTo(const Vector& target, int maxAgeMs) const
+{
+    return IsMoving() && m_pPath && m_pPath->GetNodeCount() && level.inttime - m_iLastMoveTime < maxAgeMs
+        && (m_pPath->GetDestination() - target).lengthSquared() <= Square(16.f);
 }
 
 bool BotMovement::WasGivenUp() const
@@ -1508,7 +1523,7 @@ BotLearn::Clearance BotLearn::CheckRoute(Player& player, BotMovement& movement, 
         top.z         = stance == 2 ? PRONE_MAXS_Z : stance == 1 ? CROUCH_RUN_MAXS_Z : MAXS_Z;
         auto trace    = [&](Vector from, Vector to)
         {
-            return G_Trace(
+            return BotSpatial::Trace(
                 from, player.mins, top, to, &player, MASK_PLAYERSOLID | CONTENTS_BOTCLIP, qtrue, "BotLearn::CheckRoute"
             );
         };
