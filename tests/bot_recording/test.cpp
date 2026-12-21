@@ -36,6 +36,32 @@ static void Seal(std::string& data)
     Put32(data, 20, ~crc);
 }
 
+static bool CheckActions()
+{
+    constexpr uint32_t  primary = 1, secondary = 2, use = 8, talk = 64;
+    std::vector<Sample> samples(6);
+    samples[0].buttons = primary; // Ordinary gunfire
+    samples[1].pressed = samples[1].released = use | primary;
+    samples[1].grenade                       = BotThrow::Primary;
+    samples[3].buttons                       = use | secondary;
+    samples[3].grenade                       = BotThrow::Secondary;
+    samples[4].buttons                       = use | secondary;
+    samples[5].buttons                       = use | talk;
+    ActionCursor cursor;
+    auto         matches = [&](size_t index, bool usingButton, BotThrow throwing)
+    {
+        const auto actions = cursor.Advance(samples, index, use, primary, secondary, talk);
+        return actions.use == usingButton && actions.grenade == throwing;
+    };
+    if (!matches(0, false, BotThrow::None) || !matches(2, true, BotThrow::Primary) || !matches(2, false, BotThrow::None)
+        || !matches(3, true, BotThrow::Secondary) || !matches(4, true, BotThrow::Secondary)
+        || !matches(5, false, BotThrow::None)) {
+        return false;
+    }
+    cursor = {4}; // Resume after the press without starting a second throw.
+    return matches(4, true, BotThrow::None);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -107,5 +133,27 @@ int main(int argc, char **argv)
     }
     if (ValidMap("../dm") || ValidMap("/dm") || ValidMap("dm\\map") || ValidMap("dm//map")) {
         return 10;
+    }
+    if (!CheckActions() || jump.grenade != BotThrow::None) {
+        return 11;
+    }
+    take.bot                     = false;
+    take.samples.front().grenade = BotThrow::Primary;
+    take.samples.back().grenade  = BotThrow::Secondary;
+    auto throws                  = Encode(take);
+    if (!Decode(throws, decoded) || decoded.samples.front().grenade != BotThrow::Primary
+        || decoded.samples.back().grenade != BotThrow::Secondary || Encode(decoded) != throws) {
+        return 12;
+    }
+    bad        = throws;
+    bad.back() = 3;
+    Seal(bad);
+    if (Decode(bad, decoded)) {
+        return 13;
+    }
+    Put32(throws, throws.size() - 6, 1);
+    Seal(throws);
+    if (Decode(throws, decoded)) {
+        return 14;
     }
 }

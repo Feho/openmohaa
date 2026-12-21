@@ -910,6 +910,8 @@ private:
 
     BotPatrolTakeState m_patrolTake;
     BotSequencePlayback m_sequence;
+    SafePtr<Weapon>         m_beforeSequenceGrenade;
+    int                     m_sequenceGrenadeUntil = 0;
     bool m_clearSequencePath = false; // Pending cleanup after stopping playback
     BotLearn::Patrol m_patrol;
     BotLearn::Travel m_travel;

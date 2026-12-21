@@ -95,6 +95,9 @@ struct BotSequenceFrame {
     int    upmove      = 0;
     bool   run         = false;
     int    lean        = 0;
+    bool     use         = false;
+    Weapon  *equip       = nullptr;
+    BotThrow grenade     = BotThrow::None;
     bool   openDoor    = false; // Use the door in front of the bot
     Vector angles      = vec_zero;
 
@@ -177,6 +180,7 @@ private:
         int    alignTime   = 0;
         // Play
         float  cursor         = 0.0f; // Position in the recording, in milliseconds
+        BotRecording::ActionCursor actions;
         size_t sampleIndex    = 0;
         int    jumpUntil      = 0;
         int    nextStanceTime = 0;
@@ -213,6 +217,8 @@ public:
     // Called for each command of a player, as there can be several of them between two samples
     void NoticeUsercmd(const Player *player, const usercmd_t& cmd);
 
+    void NoticeGrenade(const Player *player, Weapon *weapon);
+
     void ProcessCommand(gentity_t *ent);
 
     std::shared_ptr<const BotSequence> LoadSequence(const char *name, str& error) const;
@@ -234,6 +240,10 @@ private:
         bool              tappedDuck = false;
         int               tappedLean = 0;
         uint32_t          buttons = 0, pressed = 0, released = 0;
+        SafePtr<Weapon>   grenadeWeapon;
+        size_t            grenadeIndex   = 0;
+        BotThrow          grenadeButton  = BotThrow::None;
+        BotThrow          confirmedThrow = BotThrow::None;
         bool              tappedFire = false;
         int               lastHealth = 0;
     };

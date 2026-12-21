@@ -16,7 +16,7 @@ namespace BotRecording
         constexpr size_t   HeaderSize = 24;
         constexpr size_t   SampleSize = 46;
         constexpr uint16_t Sequence   = 1;
-        constexpr uint16_t Metadata = 1, Participants = 2, Samples = 3;
+        constexpr uint16_t Metadata = 1, Participants = 2, Samples = 3, Throws = 4;
 
         uint32_t Checksum(std::string_view bytes)
         {
@@ -135,8 +135,8 @@ namespace BotRecording
                 if (!bounded(s.x, 16384) || !bounded(s.y, 16384) || !bounded(s.z, 16384) || !bounded(s.pitch, 90)
                     || !bounded(s.yaw, 360) || !key(s.forwardmove) || !key(s.rightmove) || !key(s.upmove) || s.lean < -1
                     || s.lean > 1 || s.stance < BotSequenceStance::Stand || s.stance > BotSequenceStance::Prone
-                    || (s.marks & ~(BOT_SEQ_MARK_FIRE | BOT_SEQ_MARK_HURT)) || s.time < 0
-                    || s.time > MaxDuration + MaxGap) {
+                    || s.grenade > BotThrow::Secondary || (s.marks & ~(BOT_SEQ_MARK_FIRE | BOT_SEQ_MARK_HURT))
+                    || s.time < 0 || s.time > MaxDuration + MaxGap) {
                     return false;
                 }
                 if (prev) {
@@ -200,20 +200,32 @@ namespace BotRecording
             samples.Put(s.pressed, 4);
             samples.Put(s.released, 4);
         }
-        return WriteContainer(
-            Sequence,
-            {
-                {Metadata,     1,                                          meta   },
-                {Participants, 1,                                          actors },
-                {Samples,      static_cast<uint32_t>(take.samples.size()), samples}
+        const OutputSection metadata {Metadata, 1, meta}, participants {Participants, 1, actors};
+        const OutputSection track {Samples, static_cast<uint32_t>(take.samples.size()), samples};
+        // Keep v1 samples intact. Earlier readers skip this optional section.
+        if (std::any_of(
+                take.samples.begin(), take.samples.end(), [](const auto& s) { return s.grenade != BotThrow::None; }
+            )) {
+            Writer throws;
+            for (const auto& s : take.samples) {
+                throws.Put(static_cast<uint8_t>(s.grenade), 1);
+            }
+            return WriteContainer(
+                Sequence,
+                {
+                    metadata, participants, track, {Throws, track.count, throws, true}
+            }
+            );
         }
-        );
+        return WriteContainer(Sequence, {metadata, participants, track});
     }
 
     bool Decode(std::string_view bytes, Take& result)
     {
         Sections sections {};
-        if (!OpenContainer(bytes, Sequence, (1 << Metadata) | (1 << Participants) | (1 << Samples), sections)) {
+        if (!OpenContainer(
+                bytes, Sequence, (1 << Metadata) | (1 << Participants) | (1 << Samples), sections, 1 << Throws
+            )) {
             return false;
         }
         const auto& records = sections[Samples];
@@ -263,6 +275,15 @@ namespace BotRecording
             s.buttons  = samples.Get(4);
             s.pressed  = samples.Get(4);
             s.released = samples.Get(4);
+        }
+        const auto& throws = sections[Throws];
+        if (throws.bytes.data()) {
+            if (throws.count != records.count || throws.bytes.size() != records.count) {
+                return false;
+            }
+            for (size_t i = 0; i < records.count; ++i) {
+                take.samples[i].grenade = static_cast<BotThrow>(throws.bytes[i]);
+            }
         }
         if (!samples.Done() || !Valid(take)) {
             return false;

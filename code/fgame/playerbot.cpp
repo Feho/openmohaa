@@ -683,7 +683,7 @@ void BotController::EndSequence(BotSequenceResult result, const char *reason, bo
     m_botCmd.forwardmove = 0;
     m_botCmd.rightmove   = 0;
     m_botCmd.upmove      = 0;
-    m_botCmd.buttons &= ~(BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT | BUTTON_USE);
+    m_botCmd.buttons &= ~(BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT | BUTTON_USE | BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT);
     m_botCmd.buttons |= BUTTON_RUN;
 
     m_clearSequencePath = true;
@@ -930,7 +930,20 @@ BotResolvedCommand BotController::ResolveIntents(
         resolved.attackRight         = tactical.attackRight;
 
         if (tactical.sequence.direct) {
-            resolved.sequence  = tactical.sequence;
+            resolved.sequence = tactical.sequence;
+            if (hazard.mode != BotHazardMode::None || combat.mode != BotEngagementMode::None) {
+                resolved.sequence.equip   = nullptr;
+                resolved.sequence.grenade = BotThrow::None;
+            } else {
+                if (tactical.sequence.use) {
+                    resolved.useButton = BotButtonAction::Hold;
+                }
+                if (tactical.sequence.grenade == BotThrow::Primary) {
+                    resolved.attackLeft = BotButtonAction::Hold;
+                } else if (tactical.sequence.grenade == BotThrow::Secondary) {
+                    resolved.attackRight = BotButtonAction::Hold;
+                }
+            }
             resolved.rightmove = tactical.sequence.rightmove;
             resolved.upmove    = tactical.sequence.upmove;
             resolved.leanDir   = tactical.sequence.lean;
@@ -1431,6 +1444,21 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
             burst.Fired(level.inttime, level.intframetime, duration, pause);
         }
     }
+    if (command.sequence.direct && (command.sequence.equip || command.sequence.grenade != BotThrow::None)) {
+        auto       grenade   = command.sequence.equip;
+        const bool available = grenade && !controlledEnt->GetNewActiveWeapon() && !controlledEnt->GetLadder()
+                            && !IsScriptControlled() && !m_combat.fragUntil;
+        if (available) {
+            // Let the throw animation finish before restoring the previous weapon.
+            m_sequenceGrenadeUntil = level.inttime + 1000;
+            if (weapon != grenade) {
+                m_beforeSequenceGrenade = weapon;
+                controlledEnt->useWeapon(grenade, WEAPON_MAIN);
+            }
+        }
+        // Never pass a recorded attack to a gun, even during a weapon transition.
+        blocked |= !available || weapon != grenade;
+    }
     ApplyButtonAction(
         BUTTON_ATTACKLEFT, blocked && !m_scriptControl.primaryFire ? BotButtonAction::Clear : command.attackLeft
     );
@@ -1665,10 +1693,12 @@ void BotController::UpdateBotStates(void)
 
     if (command.sequence.direct) {
         // The command already holds the exact keys and view of the sequence
-        if (command.sequence.openDoor) {
-            CheckUse(true);
-        } else {
-            m_botCmd.buttons &= ~BUTTON_USE;
+        if (command.useButton != BotButtonAction::Hold) {
+            if (command.sequence.openDoor) {
+                CheckUse(true);
+            } else {
+                m_botCmd.buttons &= ~BUTTON_USE;
+            }
         }
     } else {
         if (!command.motion.id && !(command.travel.id && command.travel.step.stance)) {
@@ -1814,6 +1844,22 @@ void BotController::CheckValidWeapon()
         || (weapon && m_combat.pendingSwitch.to
             && m_combat.pendingSwitch.Active(BotCapture::WeaponVariant(weapon), level.inttime))) {
         return;
+    }
+    if (m_beforeSequenceGrenade) {
+        Weapon *previous = m_beforeSequenceGrenade;
+        if (IsScriptControlled() || previous->GetOwner() != controlledEnt || !weapon
+            || !(weapon->GetWeaponClass() & WEAPON_CLASS_GRENADE)) {
+            m_beforeSequenceGrenade = nullptr;
+        } else if ((m_sequence.IsActive() && level.inttime < m_sequenceGrenadeUntil)
+                   || (weapon->GetState() != WEAPON_READY && level.inttime < m_sequenceGrenadeUntil + 1500)) {
+            return;
+        } else {
+            m_beforeSequenceGrenade = nullptr;
+            if (previous->HasAmmo(FIRE_PRIMARY)) {
+                controlledEnt->useWeapon(previous, WEAPON_MAIN);
+                return;
+            }
+        }
     }
     if (m_combat.issuedSwitch && weapon) {
         if (g_bot_debug_reaction->integer >= 2) {

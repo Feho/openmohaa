@@ -9,6 +9,7 @@
 #include "weapon.h"
 #include "weaputils.h"
 #include "playerbot_recording.h"
+#include "playerbot.h"
 #include "trigger.h"
 #include <algorithm>
 #include <cmath>
@@ -516,6 +517,11 @@ namespace BotCapture
 
     Shot Fire(Entity *owner, Weapon *weapon, bool projectile, bool fragLaunch)
     {
+        // Manual takes also work when combat learning is disabled.
+        if (projectile && weapon && (weapon->GetWeaponClass() & WEAPON_CLASS_GRENADE) && owner
+            && owner->IsSubclassOfPlayer()) {
+            botManager.GetSequenceManager().NoticeGrenade(static_cast<Player *>(owner), weapon);
+        }
         if (!Enabled() || !weapon) {
             return {};
         }

@@ -382,6 +382,7 @@ void BotSequencePlayback::Start(
 
     m_state               = State();
     m_state.startIndex    = startIndex;
+    m_state.actions.next  = startIndex;
     m_state.phase         = BotSequencePhase::Approach;
     m_state.phaseStart    = level.inttime;
     m_state.bestStartDist = startDist;
@@ -431,9 +432,50 @@ const BotSequenceCaller& BotSequencePlayback::GetCaller() const
     return m_caller;
 }
 
+static Weapon *SequenceGrenade(Player *bot, BotThrow action)
+{
+    const auto mode      = action == BotThrow::Primary ? FIRE_PRIMARY : FIRE_SECONDARY;
+    const auto available = [mode](Weapon *weapon)
+    {
+        return weapon && (weapon->GetWeaponClass() & WEAPON_CLASS_GRENADE) && weapon->GetFireType(mode) == FT_PROJECTILE
+            && weapon->HasAmmo(mode);
+    };
+    Weapon *current = bot->GetActiveWeapon(WEAPON_MAIN);
+    if (available(current)) {
+        return current;
+    }
+    const auto& inventory = bot->getInventory();
+    for (int i = 1; i <= inventory.NumObjects(); ++i) {
+        auto entity = G_GetEntity(inventory.ObjectAt(i));
+        if (!entity || !entity->IsSubclassOfWeapon()) {
+            continue;
+        }
+        auto grenade = static_cast<Weapon *>(entity);
+        if (available(grenade)) {
+            return grenade;
+        }
+    }
+    return nullptr;
+}
+
 BotSequenceResult BotSequencePlayback::Advance(Player *bot, bool moving, BotSequenceFrame& frame, const char *& reason)
 {
     frame.reset();
+
+    // Allow time to holster the previous weapon and raise the grenade.
+    if (m_state.phase == BotSequencePhase::Align || m_state.phase == BotSequencePhase::Play) {
+        const float until = Q_max(m_state.cursor, float(StartSample().time)) + 1200;
+        for (size_t i = m_state.actions.next; i < m_sequence->samples.size(); ++i) {
+            const auto& sample = m_sequence->samples[i];
+            if (sample.time > until) {
+                break;
+            }
+            if (sample.grenade != BotThrow::None) {
+                frame.equip = SequenceGrenade(bot, sample.grenade);
+                break;
+            }
+        }
+    }
 
     switch (m_state.phase) {
     case BotSequencePhase::Approach:
@@ -522,7 +564,9 @@ BotSequenceResult BotSequencePlayback::AdvanceAlign(Player *bot, BotSequenceFram
     const bool  aligned =
         elapsed >= m_state.alignTime && dist <= BOT_SEQ_ALIGN_DIST && IsCrouched(bot) == first.wantCrouch;
 
-    if (aligned || elapsed >= BOT_SEQ_ALIGN_TIMEOUT_MS) {
+    const bool raising =
+        frame.equip && (frame.equip != bot->GetActiveWeapon(WEAPON_MAIN) || frame.equip->GetState() != WEAPON_READY);
+    if ((aligned && !raising) || elapsed >= BOT_SEQ_ALIGN_TIMEOUT_MS) {
         if (dist > BOT_SEQ_ALIGN_MAX_DIST) {
             reason = "could not reach the exact start point";
             return BotSequenceResult::Aborted;
@@ -681,6 +725,15 @@ BotSequenceResult BotSequencePlayback::AdvancePlay(Player *bot, BotSequenceFrame
     m_state.sampleIndex = index;
 
     const BotSequenceSample& sample = sequence.samples[index];
+
+    const auto actions = m_state.actions.Advance(
+        sequence.samples, index, BUTTON_USE, BUTTON_ATTACKLEFT, BUTTON_ATTACKRIGHT, BUTTON_TALK
+    );
+    frame.use     = actions.use;
+    frame.grenade = actions.grenade;
+    if (frame.grenade != BotThrow::None) {
+        frame.equip = SequenceGrenade(bot, frame.grenade);
+    }
 
     const Vector recordedAngles = sequence.AnglesAt(m_state.cursor);
 
@@ -1200,6 +1253,19 @@ void BotSequenceManager::NoticeUsercmd(const Player *player, const usercmd_t& cm
     }
 
     Recording& recording = m_recordings[index];
+    const int  attack    = (cmd.buttons & BUTTON_TALK) ? 0 : cmd.buttons & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT);
+    if (attack) {
+        Weapon *weapon = player->GetActiveWeapon(WEAPON_MAIN);
+        if (!recording.sequence.bot && weapon && (weapon->GetWeaponClass() & WEAPON_CLASS_GRENADE)) {
+            if (attack & ~recording.buttons) {
+                recording.grenadeWeapon = weapon;
+                recording.grenadeIndex  = recording.sequence.samples.size();
+                recording.grenadeButton = attack & BUTTON_ATTACKLEFT ? BotThrow::Primary : BotThrow::Secondary;
+            }
+        } else {
+            recording.tappedFire = true;
+        }
+    }
     recording.pressed |= cmd.buttons & ~recording.buttons;
     recording.released |= recording.buttons & ~cmd.buttons;
     recording.buttons = cmd.buttons;
@@ -1208,7 +1274,26 @@ void BotSequenceManager::NoticeUsercmd(const Player *player, const usercmd_t& cm
     if (GetLean(cmd.buttons)) {
         recording.tappedLean = GetLean(cmd.buttons);
     }
-    recording.tappedFire |= (cmd.buttons & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT)) != 0;
+}
+
+// The projectile can appear several frames after the trigger was released.
+void BotSequenceManager::NoticeGrenade(const Player *player, Weapon *weapon)
+{
+    const int index = FindRecording(player);
+    if (index < 0) {
+        return;
+    }
+    auto& recording = m_recordings[index];
+    if (recording.grenadeWeapon != weapon) {
+        return;
+    }
+    auto& samples = recording.sequence.samples;
+    if (recording.grenadeIndex < samples.size()) {
+        samples[recording.grenadeIndex].grenade = recording.grenadeButton;
+    } else {
+        recording.confirmedThrow = recording.grenadeButton;
+    }
+    recording.grenadeWeapon = nullptr;
 }
 
 static bool AutoEnabled(bool bot)
@@ -1291,6 +1376,8 @@ bool BotSequenceManager::AddSample(Recording& recording, const char *& cancelRea
     const Vector      angles = player->GetViewAngles();
     BotSequenceSample sample;
 
+    sample.grenade           = recording.confirmedThrow;
+    recording.confirmedThrow = BotThrow::None;
     sample.buttons    = recording.buttons;
     sample.pressed    = recording.pressed;
     sample.released   = recording.released;
@@ -1353,7 +1440,7 @@ void BotSequenceManager::TrimIdle(BotSequence& sequence)
     const auto hasKeys = [](const BotSequenceSample& sample)
     {
         return sample.forwardmove || sample.rightmove || sample.upmove || sample.lean || sample.pressed
-            || sample.released;
+            || sample.released || sample.grenade != BotThrow::None;
     };
     const auto differs = [](const BotSequenceSample& a, const BotSequenceSample& b)
     {

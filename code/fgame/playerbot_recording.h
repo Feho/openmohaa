@@ -14,7 +14,14 @@ enum class BotSequenceStance {
 static constexpr int BOT_SEQ_MARK_FIRE = 1;
 static constexpr int BOT_SEQ_MARK_HURT = 2;
 
+enum class BotThrow : uint8_t {
+    None,
+    Primary,
+    Secondary
+};
+
 struct BotSampleFields {
+    BotThrow          grenade     = BotThrow::None; // Trigger press confirmed by a projectile launch
     int               time        = 0; // Milliseconds since the first sample
     float             pitch       = 0.0f;
     float             yaw         = 0.0f;
@@ -42,6 +49,50 @@ namespace BotRecording
     {
         return 64.f + 2.f * elapsedMs;
     }
+
+    // Only confirmed throws can turn an attack button into a playback action.
+    struct Actions {
+        bool     use     = false;
+        BotThrow grenade = BotThrow::None;
+    };
+
+    struct ActionCursor {
+        size_t   next = 0;
+        BotThrow held = BotThrow::None;
+
+        template<class Sample>
+        Actions Advance(
+            const std::vector<Sample>& samples,
+            size_t                     index,
+            uint32_t                   use,
+            uint32_t                   primary,
+            uint32_t                   secondary,
+            uint32_t                   talk
+        )
+        {
+            Actions result;
+            // Keep taps across skipped samples and consume them only once when tracking stalls.
+            while (next <= index) {
+                const auto& sample = samples[next++];
+                if (sample.buttons & talk) {
+                    held = BotThrow::None;
+                    continue;
+                }
+                result.use |= (sample.pressed & use) != 0;
+                if (sample.grenade != BotThrow::None) {
+                    held = result.grenade = sample.grenade;
+                }
+                if (!(sample.buttons & (held == BotThrow::Primary ? primary : secondary))) {
+                    held = BotThrow::None;
+                }
+            }
+            result.use |= (samples[index].buttons & (use | talk)) == use;
+            if (held != BotThrow::None) {
+                result.grenade = held;
+            }
+            return result;
+        }
+    };
 
     struct Sample : BotSampleFields {
         float x = 0, y = 0, z = 0;

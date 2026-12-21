@@ -821,7 +821,8 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         }
 
         // A queued return can leave the grenade in hand until the next server frame.
-        if (m_combat.issuedSwitch && pWeap && (pWeap->GetWeaponClass() & WEAPON_CLASS_GRENADE)) {
+        if ((m_combat.issuedSwitch || m_beforeSequenceGrenade) && pWeap
+            && (pWeap->GetWeaponClass() & WEAPON_CLASS_GRENADE)) {
             return intent;
         }
         // A frag decision releases the current gun before the engine holsters
