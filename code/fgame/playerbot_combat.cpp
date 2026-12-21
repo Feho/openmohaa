@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "playerbot_spatial.h"
+#include "playerbot_roles.h"
 #include "playerbot_tactical_map.h"
 #include "playerbot_cover_query.h"
 #include "playerbot_combat_model.h"
@@ -390,6 +391,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
             gi.Printf("BOT %d recognized a repeated position\n", controlledEnt->entnum);
         }
         if (stopSearch) {
+            botManager.getControllerManager().roles.Leave(controlledEnt->entnum);
             return BotMoveClearReason::CombatStop;
         }
     } else {
@@ -483,7 +485,11 @@ Vector BotController::ProbeLOSPosition(BotTactics::Search& search)
         goal = ground.endpos;
         if (flank) {
             const Vector eye = goal + Vector(0, 0, DEFAULT_VIEWHEIGHT);
-            const auto   hit = BotSpatial::Sight(eye, m_enemy.lastAim, controlledEnt, "BotFlank");
+            // The route depends on static visibility to the remembered point.
+            // A hidden player crossing that ray must not influence the choice.
+            const auto hit = BotSpatial::Trace(
+                eye, vec_zero, vec_zero, m_enemy.lastAim, controlledEnt, MASK_SOLID & ~CONTENTS_BODY, qfalse, "BotFlank"
+            );
             if (hit.startsolid || hit.fraction < 1) {
                 continue;
             }
@@ -540,6 +546,45 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
         search.Advance(now, age, (m_combat.searchGoal - origin).length(), movement.IsMoving());
     }
 
+    auto&       roles  = botManager.getControllerManager().roles;
+    const int   slot   = controlledEnt->entnum;
+    const Vector& seen = m_enemy.lastPos;
+    const auto report = m_team.heard.Latest({seen.x, seen.y, seen.z}, now);
+    // A report may arrive after a pursuit starts. Do not interrupt a retreat,
+    // a staged approach, or a flank already in progress to accept an order.
+    if (!resume && m_grenade.avoidTime <= now && m_team.side && report.ready > search.lastReport
+        && search.CanCoordinate()
+        && (previous == Action::None || (previous == Action::Pursue && search.action == Action::Pursue)
+            || (previous == Action::Hold && !search.progressAt && !search.lastReport && !search.alternate))) {
+        search.lastReport  = report.ready;
+        const auto    role = roles.ClaimSearch(
+            slot,
+            m_team.side,
+            report,
+            {seen.x, seen.y, seen.z},
+            now,
+            search.CanFlankWithSupport((seen - origin).length(), m_team.outnumbered)
+        );
+        if (role == BotTeam::Role::Hold) {
+            search.Hold(now);
+        } else if (role == BotTeam::Role::Flank) {
+            search.action = Action::Flank;
+        }
+        if (role != BotTeam::Role::None && g_bot_debug_reaction->integer >= 2) {
+            gi.Printf(
+                "BOT %d search role=%s reportAge=%d outnumbered=%d\n",
+                slot,
+                role == BotTeam::Role::Hold ? "hold" : "flank",
+                now - report.ready,
+                int(m_team.outnumbered)
+            );
+        }
+    }
+    search.AvoidUnsupportedFlank(now, m_team.outnumbered);
+    if (previous == Action::Flank && search.action != Action::Flank) {
+        roles.Leave(slot);
+    }
+
     if (resume || previous == Action::None || search.action != previous || search.side != previousSide) {
         while (search.action != Action::Hold && search.action != Action::Leave) {
             Vector goal = resume                          ? m_combat.searchDestination
@@ -580,6 +625,10 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
             }
             resume = false;
             search.Blocked();
+            search.AvoidUnsupportedFlank(now, m_team.outnumbered);
+        }
+        if (search.action == Action::Leave) {
+            roles.Leave(slot);
         }
         if (search.action == Action::Leave && BotLearn::Reaction::Recognized(now, m_combat.lastSeenTime)) {
             search.action = Action::Hold;
@@ -736,6 +785,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
     if (!permit || !validFocus) {
         if (m_combat.search.action != BotTactics::Action::None) {
             intent.moveClearReason = BotMoveClearReason::CombatStop;
+            botManager.getControllerManager().roles.Leave(controlledEnt->entnum);
             m_combat.search = {};
         }
         m_combat.motion.Interrupt();

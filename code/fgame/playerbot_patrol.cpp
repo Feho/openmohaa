@@ -219,6 +219,17 @@ void BotController::RefreshPatrolState(void)
 
     VectorNormalizeFast(lookDir);
 
+    if (g_gametype->integer >= GT_TEAM
+        && botManager.getControllerManager().board.SectorTaken(
+            controlledEnt->entnum, controlledEnt->GetTeam(), level.inttime,
+            {standPos.x, standPos.y, standPos.z}, {lookDir.x, lookDir.y, lookDir.z}
+        )) {
+        if (g_bot_debug_tactical_spots->integer >= 2) {
+            gi.Printf("BOT %d window sector already covered\n", controlledEnt->entnum);
+        }
+        return;
+    }
+
     Vector anchorPos = standPos + lookDir * 256.0f;
     anchorPos.z      = standPos.z + controlledEnt->viewheight;
 
@@ -277,10 +288,17 @@ std::optional<Vector> BotController::PatrolWaypoint(const Vector& belief)
     if (belief != vec_zero) {
         goal = BotLearn::Point {belief.x, belief.y, belief.z};
     }
+    const int team = g_gametype->integer >= GT_TEAM ? int(controlledEnt->GetTeam()) : 0;
+    const auto& board = botManager.getControllerManager().board;
+    int crowded = 0;
     auto penalty = [&](BotLearn::Point p)
     {
         Vector to(p.x, p.y, p.z);
-        return .35f * beliefMap.GetBeliefAtPos(to) + beliefMap.PatrolCost(from, to);
+        const float spacing = board.Spacing(controlledEnt->entnum, team, level.inttime, {p.x, p.y, p.z});
+        const float cost = beliefMap.PatrolCost(from, to);
+        crowded += spacing > cost;
+        // The coarse belief zone may already include this teammate's reservation.
+        return .35f * beliefMap.GetBeliefAtPos(to) + std::max(cost, spacing);
     };
     auto reachable = [&](BotLearn::Point p)
     {
@@ -315,6 +333,9 @@ std::optional<Vector> BotController::PatrolWaypoint(const Vector& belief)
             from.y,
             from.z
         );
+        if (crowded) {
+            gi.Printf("BOT %d patrol spacing penalized %d waypoints\n", controlledEnt->entnum, crowded);
+        }
         if (point) {
             m_debugWaypoint = Vector(point->x, point->y, point->z);
         }
@@ -400,15 +421,17 @@ bool BotController::AdvancePosture(BotLearn::Phase phase, bool travelling)
 
 BotTacticalIntent BotController::AdvanceTacticalStateAndBuildIntent(const BotPerceptionSnapshot& snapshot)
 {
+    BotTacticalIntent intent;
+    intent.reset();
+    if (m_team.support.ally >= 0 && AdvanceSupport(intent, snapshot)) {
+        return intent;
+    }
     if (snapshot.sequenceActive) {
         return AdvanceSequenceAndBuildIntent();
     }
     if (snapshot.objectiveActive) {
         return ObjectiveIntent();
     }
-
-    BotTacticalIntent intent;
-    intent.reset();
 
     if (snapshot.overwatchActive) {
         if (movement.IsPositionBanned(m_overwatch.standPos)) {

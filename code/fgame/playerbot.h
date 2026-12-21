@@ -35,6 +35,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_pace.h"
 #include "playerbot_tactics.h"
 #include "playerbot_team.h"
+#include "playerbot_roles.h"
+#include "playerbot_support.h"
 #include "player.h"
 #include "navigate.h"
 #include "navigation_path.h"
@@ -858,8 +860,13 @@ struct BotObjective {
 };
 
 struct BotTeamState {
+    BotTeam::Inbox heard;
+    bool outnumbered = false;
     int side = TEAM_NONE;
     int nextAllyCue = 0;
+    BotSupport::Watch support;
+    Vector supportOrigin = vec_zero;
+    Vector supportForward = vec_zero;
     int nextUpdate = 0;
     int lastReport = 0;
     int retryAt = 0;
@@ -1017,6 +1024,8 @@ private:
     void                          TraceLookAround();
     void                          TraceRun();
     void        GlanceToward(const Vector& lookPos);
+    void        OfferSupport(Player *ally, bool wounded);
+    bool        AdvanceSupport(BotTacticalIntent& intent, const BotPerceptionSnapshot& snapshot);
     bool        IsScriptControlled(void) const;
     void        CheckSequenceInterruption(void);
     BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
@@ -1052,6 +1061,7 @@ public:
     void CheckReload(void);
 
     void AimAtAimNode();
+    void NoticeWoundedAlly(Player *ally);
 
     /**
      * @brief Warn the bot of a sound.
@@ -1144,11 +1154,15 @@ public:
     void Cleanup();
     void ThinkControllers();
     BotTeam::Board board;
+    BotTeam::Roles roles;
+    void LeaveTeam(int slot);
+    void AllyWounded(Player *ally);
     std::array<BotObjective, TEAM_MAX> objectives;
     void ForgetOpponent(int slot, Player *changedTeam = nullptr);
     void EndMatch();
 
 private:
+    std::array<int, MAX_CLIENTS> nextWoundCue {};
     Container<BotController *> controllers;
 };
 

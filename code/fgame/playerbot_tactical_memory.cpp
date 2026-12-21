@@ -6,6 +6,7 @@
 #include "g_local.h"
 #include "gamecvars.h"
 #include "level.h"
+#include "playerbot.h"
 #include <climits>
 
 static Vector YawOffsetDirection(const Vector& dir, float yawOffset)
@@ -230,6 +231,15 @@ int BotTacticalMemory::QueryBestSpot(
         return -1;
     }
 
+    const auto& board = botManager.getControllerManager().board;
+    int conflicts = 0;
+    auto occupied = [&](const Vector& stand, const Vector& look) {
+        const bool taken = pathEnt && board.SectorTaken(
+            pathEnt->entnum, teamnum, level.inttime, {stand.x, stand.y, stand.z}, {look.x, look.y, look.z}
+        );
+        conflicts += taken;
+        return taken;
+    };
     float    bestScore = -1.0f;
     int      bestIndex = -1;
     IPather *pather    = IPather::CreatePather();
@@ -253,7 +263,8 @@ int BotTacticalMemory::QueryBestSpot(
             continue;
         }
 
-        if (!BotSpatial::CanReach(*pather, fromPos, spot.standPos, params)) {
+        if (occupied(spot.standPos, spot.lookDir)
+            || !BotSpatial::CanReach(*pather, fromPos, spot.standPos, params)) {
             continue;
         }
 
@@ -268,7 +279,7 @@ int BotTacticalMemory::QueryBestSpot(
     if (bestIndex < 0) {
         Vector stand, look;
         for (int attempt = 0; attempt < 2 && BotTacticalMap::Nearby(fromPos, maxRadius, stand, look); ++attempt) {
-            if (IsDuplicate(stand, look, teamnum) || !BotSpatial::TryReserve(8)) {
+            if (IsDuplicate(stand, look, teamnum) || occupied(stand, look) || !BotSpatial::TryReserve(8)) {
                 continue;
             }
             if (!BotSpatial::CanReach(*pather, fromPos, stand, params)) {
@@ -288,7 +299,8 @@ int BotTacticalMemory::QueryBestSpot(
     delete pather;
 
     if (g_bot_debug_tactical_spots->integer >= 2) {
-        gi.Printf("BOT tactical: query team=%d result=%d score=%.2f\n", teamnum, bestIndex, bestScore);
+        gi.Printf("BOT tactical: query team=%d result=%d score=%.2f conflicts=%d\n",
+                  teamnum, bestIndex, bestScore, conflicts);
     }
 
     return bestIndex;

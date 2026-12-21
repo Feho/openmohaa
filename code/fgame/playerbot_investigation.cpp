@@ -676,6 +676,88 @@ void BotController::GlanceToward(const Vector& lookPos)
     }
 }
 
+static bool CanSupportFrom(const Vector& origin, const Vector& ally, const Vector& forward)
+{
+    const Vector delta = origin - ally;
+    return BotSupport::CanHold(DotProduct(delta, forward), delta.y * forward.x - delta.x * forward.y, delta.z);
+}
+
+void BotController::NoticeWoundedAlly(Player *ally)
+{
+    // The damage observer checks team, range and visibility. No attacker
+    // information crosses this boundary.
+    OfferSupport(ally, true);
+}
+
+void BotController::OfferSupport(Player *ally, bool wounded)
+{
+    const int now  = level.inttime;
+    const int team = controlledEnt->GetTeam();
+    if (g_gametype->integer < GT_TEAM || (team != TEAM_AXIS && team != TEAM_ALLIES) || m_team.side != team || !ally
+        || ally == controlledEnt || ally->GetTeam() != team || now < m_team.support.next
+        || m_team.goal.task != BotTeam::Task::None || m_overwatch.dwellUntil || m_combat.attackTime > now
+        || m_curious.time > now || m_grenade.avoidTime > now || m_sequence.IsActive() || IsScriptControlled()) {
+        return;
+    }
+
+    Vector forward = ally->orientation[0];
+    forward.z      = 0;
+    if (forward.lengthSquared() < .01f) {
+        return;
+    }
+    VectorNormalizeFast(forward);
+    if (!CanSupportFrom(controlledEnt->origin, ally->origin, forward)) {
+        return;
+    }
+    const bool  advancing   = DotProduct(ally->velocity, forward) > 80.f;
+    bool        taken       = false;
+    const auto& controllers = botManager.getControllerManager().getControllers();
+    for (int i = 1; i <= controllers.NumObjects(); ++i) {
+        const auto& peer = controllers.ObjectAt(i)->m_team;
+        if (peer.side == team && peer.support.Claimed(now, ally->entnum)) {
+            taken = true;
+            break;
+        }
+    }
+    const int delay = 150 + (controlledEnt->entnum % 7) * 30;
+    if (m_team.support.Offer(now, ally->entnum, advancing, wounded, movement.IsMoving(), taken, delay)) {
+        m_team.supportOrigin  = ally->origin;
+        m_team.supportForward = forward;
+    }
+}
+
+bool BotController::AdvanceSupport(BotTacticalIntent& intent, const BotPerceptionSnapshot& snapshot)
+{
+    const int  now      = level.inttime;
+    auto&      watch    = m_team.support;
+    const bool eligible = snapshot.idleActive && !snapshot.grenadeActive && !IsScriptControlled()
+                       && !m_scriptControl.reloadRequested && !controlledEnt->GetLadder() && controlledEnt->groundentity
+                       && !controlledEnt->GetVehicle() && !controlledEnt->GetTurret() && !m_combat.fragUntil
+                       && m_reaction.damageAt < 0 && m_reaction.lookUntil <= now && !m_idle.lookClip.IsActive()
+                       && CanSupportFrom(controlledEnt->origin, m_team.supportOrigin, m_team.supportForward);
+    if (!watch.Advance(now, eligible)) {
+        return false;
+    }
+    // Keep the observed bearing fixed. The ally may have left or turned
+    // since the cue. The normal perception pass owns any actual engagement.
+    intent.mode            = BotTacticalMode::Idle;
+    intent.moveClearReason = BotMoveClearReason::IdlePause;
+    intent.run             = false;
+    intent.attackLeft = intent.attackRight = BotButtonAction::Clear;
+    intent.aimType                         = BotAimDirective::AimAtPoint;
+    intent.aimTarget = m_team.supportOrigin + m_team.supportForward * 640.f + Vector(0, 0, DEFAULT_VIEWHEIGHT);
+    if (g_bot_debug_reaction->integer >= 2 && now - watch.ready < level.intframetime) {
+        gi.Printf(
+            "BOT %d support watch ally %d advancing %d wounded %d\n",
+            controlledEnt->entnum,
+            watch.ally,
+            int(watch.advancing),
+            int(watch.wounded)
+        );
+    }
+    return true;
+}
+
 /*
 ====================
 NoticeEvent
@@ -738,6 +820,7 @@ bool BotController::NoticeEvent(
                     m_team.nextAllyCue = level.inttime + 1500;
                     if (controlledEnt->CanSee(p, m_profile.spotPeripheralFov, 1024, false)) {
                         beliefMap.UpdateFromReport(p->origin + Vector(p->orientation[0]) * 640.f);
+                        OfferSupport(p, false);
                     }
                 }
                 return false;

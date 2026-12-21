@@ -69,6 +69,19 @@ namespace BotTeam
         return policy;
     }
 
+    // Round scoreboard counts only. Avoid weakening last-survivor caution
+    // or delaying urgent objective work.
+    constexpr float StrengthCaution(Policy policy, int allies, int opponents)
+    {
+        if (policy.urgent || allies <= 1 || opponents <= 0) {
+            return policy.caution;
+        }
+        if (opponents > allies) {
+            return policy.caution * 1.2f;
+        }
+        return allies >= opponents + 2 ? policy.caution * .85f : policy.caution;
+    }
+
     struct Report {
         Point area {};
         int   ready = 0;
@@ -80,6 +93,7 @@ namespace BotTeam
         Point  goal {};
         int    until     = 0;
         bool   objective = false;
+        Point  watch {}; // horizontal look direction for an overwatch reservation
     };
 
     class Board
@@ -113,6 +127,8 @@ namespace BotTeam
             return true;
         }
 
+        Report Sent(int slot) const { return unsigned(slot) < members.size() ? members[slot].report : Report {}; }
+
         std::optional<Report> Hear(int slot, int team, int since, int now) const
         {
             std::optional<Report> best;
@@ -127,7 +143,7 @@ namespace BotTeam
             return best;
         }
 
-        void Reserve(int slot, int team, Point goal, bool objective, int now)
+        void Reserve(int slot, int team, Point goal, bool objective, int now, Point watch = {})
         {
             if (!team || unsigned(slot) >= members.size()) {
                 return;
@@ -137,6 +153,58 @@ namespace BotTeam
             m.goal      = goal;
             m.until     = now + 1500;
             m.objective = objective;
+            m.watch     = watch;
+        }
+
+        // A shared waypoint remains usable when no other approach exists.
+        // Use the nearest claim so a large team cannot multiply the penalty.
+        float Spacing(int slot, int team, int now, Point goal) const
+        {
+            if (!team) {
+                return 0;
+            }
+            float nearest = 256 * 256;
+            Routes(
+                slot,
+                team,
+                now,
+                [&](const Member& m)
+                {
+                    if (std::fabs(goal.z - m.goal.z) < 80) {
+                        const float x = goal.x - m.goal.x, y = goal.y - m.goal.y;
+                        nearest = std::min(nearest, x * x + y * y);
+                    }
+                }
+            );
+            return .7f * (1 - nearest / (256 * 256));
+        }
+
+        bool SectorTaken(int slot, int team, int now, Point stand, Point look) const
+        {
+            bool taken = false;
+            Routes(
+                slot,
+                team,
+                now,
+                [&](const Member& m)
+                {
+                    if (taken || std::fabs(stand.z - m.goal.z) >= 80) {
+                        return;
+                    }
+                    const float x = stand.x - m.goal.x, y = stand.y - m.goal.y;
+                    const float distance = x * x + y * y;
+                    if (distance < 80 * 80) {
+                        taken = true; // leave room at a teammate's destination
+                    } else if (distance < 320 * 320) {
+                        // Nearby observers may cover different sectors (at least 30 degrees apart).
+                        const float dot = look.x * m.watch.x + look.y * m.watch.y;
+                        const float lengths =
+                            (look.x * look.x + look.y * look.y) * (m.watch.x * m.watch.x + m.watch.y * m.watch.y);
+                        taken = dot > 0 && dot * dot > .75f * lengths;
+                    }
+                }
+            );
+            return taken;
         }
 
         void Renew(int slot, int now)

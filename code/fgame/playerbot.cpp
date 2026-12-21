@@ -112,6 +112,7 @@ BotController::~BotController()
         botManager.GetTacticalMemory().ReleaseOccupant(controlledEnt->entnum);
         controlledEnt->delegate_gotKill.Remove(delegateHandle_gotKill);
         controlledEnt->delegate_killed.Remove(delegateHandle_killed);
+        controlledEnt->delegate_damage.Remove(delegateHandle_damage);
         controlledEnt->delegate_stufftext.Remove(delegateHandle_stufftext);
         controlledEnt->delegate_spawned.Remove(delegateHandle_spawned);
     }
@@ -1535,7 +1536,7 @@ void BotController::UpdateBotStates(void)
     if (g_bot_manualmove->integer || IsScriptControlled() || m_sequence.IsActive() || controlledEnt->IsDead()
         || controlledEnt->IsSpectator() || controlledEnt->GetTeam() == TEAM_NONE
         || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
-        botManager.getControllerManager().board.Leave(controlledEnt->entnum);
+        botManager.getControllerManager().LeaveTeam(controlledEnt->entnum);
         m_team = {};
         m_team.lastReport = level.inttime;
         m_attention = {};
@@ -2001,6 +2002,9 @@ Clear the bot's enemy
 */
 void BotController::ClearEnemy(void)
 {
+    if (controlledEnt) {
+        botManager.getControllerManager().roles.Leave(controlledEnt->entnum);
+    }
     m_combat.cover = {};
     m_combat.attackTime        = 0;
     m_combat.attackStopAimTime = 0;
@@ -2183,7 +2187,7 @@ void BotController::UseWeaponWithAmmo()
 
 void BotController::Spawned(void)
 {
-    botManager.getControllerManager().board.Leave(controlledEnt->entnum);
+    botManager.getControllerManager().LeaveTeam(controlledEnt->entnum);
     m_team = {};
     m_team.lastReport = level.inttime;
     m_attention = {};
@@ -2261,7 +2265,7 @@ void BotController::Think()
 
 void BotController::Killed(const Event& ev)
 {
-    botManager.getControllerManager().board.Leave(controlledEnt->entnum);
+    botManager.getControllerManager().LeaveTeam(controlledEnt->entnum);
     m_team = {};
     m_team.lastReport = level.inttime;
     m_attention = {};
@@ -2324,6 +2328,7 @@ void BotController::Killed(const Event& ev)
 
 void BotController::GotKill(const Event& ev)
 {
+    botManager.getControllerManager().roles.Leave(controlledEnt->entnum);
     //
     // Changed in OPM
     //  Don't fully exit combat state after a kill - just clear the current
@@ -2498,6 +2503,8 @@ void BotControllerManager::Init()
 void BotControllerManager::Cleanup()
 {
     board = {};
+    roles = {};
+    nextWoundCue = {};
     objectives = {};
     int i;
 
@@ -2513,7 +2520,7 @@ void BotControllerManager::Cleanup()
 
 void BotControllerManager::ForgetOpponent(int slot, Player *changedTeam)
 {
-    board.Leave(slot);
+    LeaveTeam(slot);
     for (int i = 1; i <= controllers.NumObjects(); ++i) {
         auto *controller = controllers.ObjectAt(i);
         controller->GetBeliefMap().match.Forget(slot, changedTeam && controller->getControlledEntity() == changedTeam);
@@ -2523,6 +2530,8 @@ void BotControllerManager::ForgetOpponent(int slot, Player *changedTeam)
 void BotControllerManager::EndMatch()
 {
     board = {};
+    roles = {};
+    nextWoundCue = {};
     objectives = {};
     if (g_bot_debug_reaction->integer >= 2) {
         gi.Printf("BOT clearing match memory for %d controllers\n", controllers.NumObjects());

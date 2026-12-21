@@ -37,6 +37,33 @@ namespace BotTactics
         float                risk       = 0;
         bool                 lowCover   = false;
         int                  pauseUntil = 0;
+        int                  lastReport = 0;
+
+        bool CanCoordinate() const
+        {
+            return !viaCover && (action == Action::Hold || action == Action::Pursue || action == Action::Flank);
+        }
+
+        // An ally watching the opening makes a lateral route reasonable
+        // even at a window where an unsupported bot would wait.
+        bool CanFlankWithSupport(float range, bool outnumbered) const
+        {
+            return CanCoordinate() && !outnumbered && !alternate && range >= 192 && range <= 1600;
+        }
+
+        void Hold(int now)
+        {
+            action = Action::Hold;
+            until  = now + 1500;
+        }
+
+        void AvoidUnsupportedFlank(int now, bool outnumbered)
+        {
+            if (outnumbered && action == Action::Flank) {
+                viaCover = lowCover = false;
+                Hold(now);
+            }
+        }
 
         bool PauseAtCover(int now, bool protectedHere)
         {

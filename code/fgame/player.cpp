@@ -3606,6 +3606,11 @@ void Player::Pain(Event *ev)
         return;
     }
 
+    if (damage > 0 && g_gametype->integer >= GT_TEAM && attacker && attacker->IsSubclassOfPlayer()
+        && static_cast<Player *>(attacker)->GetTeam() != GetTeam()) {
+        botManager.getControllerManager().AllyWounded(this);
+    }
+
     client->ps.stats[STAT_LAST_PAIN] = damage;
 
     // Determine direction

@@ -10,7 +10,7 @@ import tempfile
 from collections import deque
 
 
-def run(bots, map_name, survey, cover, runtime, sample_count):
+def run(bots, map_name, survey, cover, runtime, sample_count, team):
     args = [
         "just", "server-clean", map_name, "2", "12284", "12384",
         "+set", "net_enabled", "0", "+set", "sv_gamespy", "0",
@@ -24,10 +24,13 @@ def run(bots, map_name, survey, cover, runtime, sample_count):
                  "+set", "g_bot_patrol_tactical_chance", "1",
                  "+set", "g_bot_debug_tactical_spots", "1"]
 
-    if cover:
+    if cover or team:
         # Simulate several ticks per frame to observe more engagements.
         args += ["+set", "fixedtime", "250", "+set", "g_bot_debug_reaction", "2",
                  "+set", "g_bot_debug_tactical_spots", "1"]
+
+    if team:
+        args += ["+set", "g_bot_debug_tactical_spots", "2"]
 
     env = dict(os.environ, SERVER_HOME="")
     env["XDG_RUNTIME_DIR"] = runtime
@@ -35,6 +38,7 @@ def run(bots, map_name, survey, cover, runtime, sample_count):
     selected, arrived = set(), set()
     starts = sheltered = crouched = reloading = requested = 0
     peeks = returns = protected_again = flanks = retreats = staged = resumed = 0
+    reports = watches = advancing = wounded = holds = coordinated = conflicts = 0
     returning = set()
     samples = []
     summary = ""
@@ -73,6 +77,17 @@ def run(bots, map_name, survey, cover, runtime, sample_count):
                 retreats += " search relocate " in line
                 staged += " via=1" in line
                 resumed += " resume=1" in line
+            if team and line.startswith("BOT "):
+                reports += " team report received" in line
+                if " support watch ally " in line:
+                    watches += 1
+                    advancing += " advancing 1" in line
+                    wounded += " wounded 1" in line
+                holds += " search role=hold " in line
+                coordinated += " search role=flank " in line
+                conflicts += " window sector already covered" in line
+                if match := re.search(r" conflicts=(\d+)", line):
+                    conflicts += int(match[1])
             if line.startswith("botlearn: tactical map"):
                 summary = line.strip()
             if " engagement=" in line and " tactical=" in line:
@@ -93,6 +108,13 @@ def run(bots, map_name, survey, cover, runtime, sample_count):
     if server.returncode or len(samples) != sample_count or not history or not re.search(r"map [1-9]\d* candidates", summary):
         raise SystemExit("Server check failed\n" + "".join(tail))
     print(summary)
+    if team:
+        print(f"{map_name} {bots} bots, {reports} reports received, {watches} support watches "
+              f"({advancing} advancing, {wounded} wounded), {holds} hold roles, "
+              f"{coordinated} flank roles, {conflicts} sector conflicts")
+        if not reports:
+            raise SystemExit("No delayed reports received")
+        return
     if cover:
         print(f"{map_name} {bots} bots, {starts} cover plans, {sheltered} sheltered, "
               f"{crouched} crouched, {reloading} reloading under cover ({requested} requested there)")
@@ -114,6 +136,7 @@ if __name__ == "__main__":
     parser.add_argument("bots", type=int, choices=range(1, 33))
     parser.add_argument("map_name")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--team", action="store_true", help="check team coordination in an accelerated match")
     mode.add_argument("--cover", action="store_true", help="check combat cover in an accelerated match")
     mode.add_argument("--survey", action="store_true", help="force tactical patrol choices and check selection")
     parser.add_argument("--samples", type=int, default=360, help="engine frames after warmup (1–1200)")
@@ -121,4 +144,4 @@ if __name__ == "__main__":
     if not 1 <= options.samples <= 1200:
         parser.error("--samples must be between 1 and 1200")
     with tempfile.TemporaryDirectory() as runtime:
-        run(options.bots, options.map_name, options.survey, options.cover, runtime, options.samples)
+        run(options.bots, options.map_name, options.survey, options.cover, runtime, options.samples, options.team)

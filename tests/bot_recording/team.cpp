@@ -12,6 +12,11 @@ using namespace BotTeam;
 
 int main()
 {
+    CHECK(StrengthCaution({}, 3, 3) == 1);
+    CHECK(StrengthCaution({}, 3, 4) > 1);
+    CHECK(StrengthCaution({}, 5, 3) < 1);
+    CHECK(StrengthCaution({Task::None, 1.65f}, 1, 4) == 1.65f);
+    CHECK(StrengthCaution({Task::Defuse, 1, true}, 2, 4) == 1);
     Board board;
     Point enemy {-1, 770, 98};
     CHECK(!board.Share(1, 0, enemy, 100));
@@ -48,6 +53,30 @@ int main()
     board.Reserve(0, 1, {}, false, 9600);
     board.Leave(0);
     CHECK(!board.Hear(2, 1, 0, 9700) && count(1, 1, 9700) == 0);
+
+    const Point east {1, 0, 0}, north {0, 1, 0};
+    board.Reserve(0, 1, {}, false, 10000, east);
+    CHECK(board.Spacing(1, 1, 10000, {}) == .7f);
+    CHECK(board.Spacing(1, 1, 10000, {128, 0, 0}) < .7f);
+    CHECK(board.Spacing(1, 1, 10000, {128, 0, 0}) > 0);
+    CHECK(board.Spacing(1, 1, 10000, {256, 0, 0}) == 0);
+    CHECK(board.Spacing(1, 1, 10000, {0, 0, 96}) == 0);
+    CHECK(board.Spacing(1, 0, 10000, {}) == 0 && board.Spacing(0, 1, 10000, {}) == 0);
+    CHECK(board.SectorTaken(1, 1, 10000, {64, 0, 0}, north));
+    CHECK(board.SectorTaken(1, 1, 10000, {128, 0, 0}, {2, .5f, 1}));
+    CHECK(!board.SectorTaken(1, 1, 10000, {128, 0, 0}, north));
+    CHECK(!board.SectorTaken(1, 1, 10000, {128, 0, 0}, {-1, 0, 0}));
+    CHECK(!board.SectorTaken(1, 1, 10000, {320, 0, 0}, east));
+    CHECK(!board.SectorTaken(1, 1, 10000, {0, 0, 96}, east));
+    CHECK(!board.SectorTaken(0, 1, 10000, {}, east));
+    CHECK(!board.SectorTaken(1, 2, 10000, {}, east));
+    CHECK(!board.SectorTaken(1, 0, 10000, {}, east));
+    CHECK(!board.SectorTaken(1, 1, 11500, {}, east));
+    board.Reserve(0, 1, {}, false, 12000); // Switching to patrol clears the previous sector.
+    CHECK(!board.SectorTaken(1, 1, 12000, {128, 0, 0}, east));
+    CHECK(board.SectorTaken(1, 1, 12000, {}, east));
+    board.Release(0);
+    CHECK(!board.SectorTaken(1, 1, 12000, {}, east) && board.Spacing(1, 1, 12000, {}) == 0);
 
     auto policy = [](Mode mode, bool attacker, bool planted, Task order = Task::None)
     {

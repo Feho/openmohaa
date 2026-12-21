@@ -42,8 +42,30 @@ int main()
     exposed.Advance(3500, Search::Lifetime, 145, true);
     CHECK(exposed.action == Action::Leave);
 
+    Search coordinated;
+    coordinated.Begin(100, 450, false, false, 4);
+    CHECK(coordinated.CanCoordinate());
+    coordinated.Hold(100);
+    coordinated.Advance(1599, 1499, 0, false);
+    CHECK(coordinated.action == Action::Hold);
+    coordinated.Advance(1600, 1500, 0, false);
+    CHECK(coordinated.action == Action::Leave);
+    coordinated.Begin(2000, 450, false, false, 7);
+    coordinated.AvoidUnsupportedFlank(2000, false);
+    CHECK(coordinated.action == Action::Flank);
+    coordinated.viaCover = true;
+    CHECK(!coordinated.CanCoordinate());
+    coordinated.AvoidUnsupportedFlank(2100, true);
+    CHECK(coordinated.action == Action::Hold && !coordinated.viaCover);
+    coordinated.Advance(2150, Search::Lifetime, 0, false);
+    CHECK(coordinated.action == Action::Leave);
+
     Search window;
     window.Begin(100, 700, true, false, 3);
+    CHECK(window.CanFlankWithSupport(700, false));
+    CHECK(!window.CanFlankWithSupport(700, true));
+    CHECK(!window.CanFlankWithSupport(1601, false));
+    CHECK(!window.CanFlankWithSupport(100, false));
     window.Advance(1450, 1400, 0, false);
     CHECK(window.action == Action::Hold);
     window.Advance(1500, 1450, 0, false);
@@ -75,7 +97,8 @@ int main()
 
     Search injured;
     injured.Begin(3100, 800, true, true, 0);
-    CHECK(injured.action == Action::Relocate);
+    injured.AvoidUnsupportedFlank(3100, true);
+    CHECK(injured.action == Action::Relocate && !injured.CanCoordinate());
     injured.Issued(3100, 500);
     injured.Advance(3500, 3500, 300, true);
     CHECK(injured.action == Action::Leave);

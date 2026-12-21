@@ -2,6 +2,7 @@
 #include "playerbot.h"
 #include "gamecvars.h"
 #include "dm_manager.h"
+#include "playerbot_spatial.h"
 
 namespace
 {
@@ -46,6 +47,43 @@ namespace
     }
 } // namespace
 
+void BotControllerManager::LeaveTeam(int slot)
+{
+    board.Leave(slot);
+    roles.Leave(slot);
+    if (unsigned(slot) < nextWoundCue.size()) {
+        nextWoundCue[slot] = 0;
+    }
+}
+
+void BotControllerManager::AllyWounded(Player *ally)
+{
+    const int slot = ally->entnum;
+    const int team = ally->GetTeam();
+    if (CurrentMode() == BotTeam::Mode::Solo || level.intermissiontime || unsigned(slot) >= nextWoundCue.size()
+        || level.inttime < nextWoundCue[slot] || (team != TEAM_ALLIES && team != TEAM_AXIS) || ally->IsSpectator()
+        || ally->IsDead() || (ally->flags & FL_NOTARGET)) {
+        return;
+    }
+    nextWoundCue[slot] = level.inttime + 750;
+    // Witnesses receive only the visible teammate. Neither damage data nor
+    // the attacker's identity is passed to the bot.
+    for (int i = 1; i <= controllers.NumObjects(); ++i) {
+        auto *controller = controllers.ObjectAt(i);
+        auto *observer   = controller->getControlledEntity();
+        if (!observer || observer == ally || observer->GetTeam() != team || observer->IsDead()
+            || observer->IsSpectator() || (observer->origin - ally->origin).lengthSquared() > Square(768.f)) {
+            continue;
+        }
+        if (!BotSpatial::TryReserve(1)) {
+            break;
+        }
+        if (observer->CanSee(ally, 90, 768, false)) {
+            controller->NoticeWoundedAlly(ally);
+        }
+    }
+}
+
 void BotController::ReleaseObjective(int retry)
 {
     if (m_team.goal.task != BotTeam::Task::None) {
@@ -67,7 +105,7 @@ void BotController::RefreshTeam()
     const auto mode    = CurrentMode();
     if (mode == Mode::Solo || (team != TEAM_ALLIES && team != TEAM_AXIS) || level.intermissiontime
         || IsScriptControlled() || m_scriptControl.reloadRequested || m_sequence.IsActive()) {
-        manager.board.Leave(slot);
+        manager.LeaveTeam(slot);
         m_team            = {};
         m_team.lastReport = now;
         beliefMap.caution = 1;
@@ -75,9 +113,13 @@ void BotController::RefreshTeam()
     }
 
     if (m_team.side != team) {
+        manager.LeaveTeam(slot);
         m_team            = {};
         m_team.side       = team;
         m_team.lastReport = now;
+    }
+    if (m_grenade.avoidTime > now) {
+        manager.roles.Leave(slot);
     }
     const auto&  order     = manager.objectives[team];
     const bool   authored  = order.task != Task::None;
@@ -108,6 +150,7 @@ void BotController::RefreshTeam()
         gi.Printf("BOT %d team report queued\n", slot);
     }
     if (auto report = manager.board.Hear(slot, team, m_team.lastReport, now)) {
+        m_team.heard.Receive(*report);
         const auto p = report->area;
         beliefMap.UpdateFromReport(Vector(p.x, p.y, p.z));
         if (g_bot_debug_reaction->integer >= 2) {
@@ -115,6 +158,13 @@ void BotController::RefreshTeam()
         }
     }
     m_team.lastReport = now;
+
+    // A stationary shooter can cover the area it has already announced.
+    // Wait for delivery and use only the same approximate cell as listeners.
+    if (m_enemy.visible && m_grenade.avoidTime <= now && !m_combat.cover.plan.Active() && m_iLastFireTime > 0
+        && now - m_iLastFireTime < 500 && controlledEnt->velocity.lengthXY() < 40) {
+        manager.roles.ClaimSearch(slot, team, manager.board.Sent(slot), Position(m_enemy.lastPos), now, false);
+    }
 
     bool assigned = false;
     manager.board.Routes(
@@ -127,23 +177,27 @@ void BotController::RefreshTeam()
             assigned |= member.objective;
         }
     );
-    const bool   allies = team == TEAM_ALLIES;
-    auto        *us     = allies ? dmManager.GetTeamAllies() : dmManager.GetTeamAxis();
-    auto        *them   = allies ? dmManager.GetTeamAxis() : dmManager.GetTeamAllies();
-    const auto   side   = dmManager.GetBombPlantTeam();
-    const bool   late   = level.svsEndTime > 0 && level.svsEndTime - level.svsTime <= 45000;
-    const Policy policy = Decide(
+    const bool allies     = team == TEAM_ALLIES;
+    auto      *us         = allies ? dmManager.GetTeamAllies() : dmManager.GetTeamAxis();
+    auto      *them       = allies ? dmManager.GetTeamAxis() : dmManager.GetTeamAllies();
+    const auto side       = dmManager.GetBombPlantTeam();
+    const bool late       = level.svsEndTime > 0 && level.svsEndTime - level.svsTime <= 45000;
+    const int  survivors  = us->NumLivePlayers();
+    const bool round      = mode == Mode::Round || mode == Mode::Objective;
+    const int  opposition = round ? them->NumLivePlayers() : survivors;
+    m_team.outnumbered    = survivors < opposition;
+    const Policy policy   = Decide(
         mode,
         us->m_teamwins < them->m_teamwins,
         late,
-        us->NumLivePlayers(),
+        survivors,
         available,
         side == STRING_ALLIES || side == STRING_AXIS,
         side == (allies ? STRING_ALLIES : STRING_AXIS),
         dmManager.GetBombsPlanted() > 0,
         order.task
     );
-    beliefMap.caution = policy.caution;
+    beliefMap.caution = StrengthCaution(policy, survivors, opposition);
     if (m_team.goal.task != Task::None && (assigned || policy.task != m_team.goal.task)) {
         ReleaseObjective(0);
     }
@@ -219,8 +273,18 @@ void BotController::ReserveRoute(const BotResolvedCommand& command)
     }
     auto&     board = botManager.getControllerManager().board;
     const int slot  = controlledEnt->entnum;
-    if (command.tacticalMode != BotTacticalMode::Idle || command.hazardMode != BotHazardMode::None
-        || IsScriptControlled()) {
+    if (command.hazardMode != BotHazardMode::None || IsScriptControlled()) {
+        board.Release(slot);
+    } else if (command.tacticalMode == BotTacticalMode::Overwatch && m_overwatch.dwellUntil) {
+        board.Reserve(
+            slot,
+            controlledEnt->GetTeam(),
+            Position(m_overwatch.standPos),
+            false,
+            level.inttime,
+            Position(m_overwatch.lookDir)
+        );
+    } else if (command.tacticalMode != BotTacticalMode::Idle) {
         board.Release(slot);
     } else if (command.moveType == BotMoveRequestType::MoveTo || command.moveType == BotMoveRequestType::MoveNear) {
         board.Reserve(slot, controlledEnt->GetTeam(), Position(command.moveTarget), false, level.inttime);

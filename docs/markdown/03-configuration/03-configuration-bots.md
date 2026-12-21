@@ -33,7 +33,13 @@ This works with capture off. Each bot keeps its own history in memory until matc
 
 ### Team coordination and map objectives
 
-In team modes, bots share approximate areas where they saw an enemy after a delay of 0.9–1.4 seconds plus the listener’s next update. Reports only influence suspicion. A bot can also cover the direction a visible teammate fires. Patrols favor destinations outside areas already claimed by teammates. Round play gives more weight to danger, especially for the last survivor. A team trailing in the final 45 seconds takes more risks. Free-for-all disables reports and route reservations.
+In team modes, bots share approximate areas where they saw an enemy after a delay of 0.9–1.4 seconds plus the listener’s next update. Reports only influence suspicion. A bot can also cover the direction a visible teammate fires. Patrols favor destinations outside areas already claimed by teammates. Round play gives more weight to danger, especially for the last survivor. A team trailing in the final 45 seconds takes more risks. Free-for-all disables team coordination.
+
+One idle bot can briefly watch the direction a visible teammate is facing after the teammate fires within 1,024 units or takes hostile damage within 768 units. This also works for human teammates. The bot waits 150–330 ms and watches for up to 750 ms, or 1.2 seconds for an advancing or wounded ally. It avoids stopping directly in front of the shooter. The cue does not identify a target or authorize a shot.
+
+After losing sight, a bot can coordinate with a teammate covering the reported area. It needs a recent delayed report that matches its own last sighting. One bot can watch while another tries a side route. In round and objective modes, outnumbered bots avoid flanking. Nearby overwatch positions favor different viewing directions. Patrol waypoints within 256 units of an allied reservation receive a distance penalty.
+
+Set `g_bot_debug_reaction 2` to see `support watch ally` and `search role` decisions. With `g_bot_debug_tactical_spots 2`, the `conflicts` field counts rejected observation posts.
 
 Objective, Tug of War and Liberation can use the current team compass marker. One bot per side can claim an objective approach. The bomb side and planted state inform planting, guarding and defusal. A marker permits approach and observation only. If the map provides no usable guidance, bots continue ordinary play.
 
