@@ -337,6 +337,8 @@ struct BotCoverState {
     int               nextProbe       = 0;
     int               nextCheck       = 0;
     int               side            = 0;
+    int               lean            = 0;
+    int               preferredLean   = 0;
 };
 
 /**
@@ -379,6 +381,7 @@ struct BotCombatState {
     BotCoverState cover;
     BotTactics::Search search;
     Vector searchGoal = vec_zero;
+    Vector searchDestination = vec_zero;
     SafePtr<Sentient> spotAwarenessEnemy = NULL;
     float             spotAwareness      = 0.0f;
 
@@ -993,8 +996,9 @@ private:
     int         CombatReactionDelay(bool surprise, bool competing, Sentient *seen = nullptr);
     bool        FriendlyInLineOfFire() const;
     bool        AdvanceCover(BotCombatIntent& intent, Weapon *weapon, bool permitted);
+    void        ApplyCoverLean();
     void        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
-    Vector      ProbeLOSPosition(BotTactics::Action action, int side);
+    Vector      ProbeLOSPosition(BotTactics::Search& search);
     void        AdvanceSearch(BotCombatIntent& intent);
     bool        IsMovementScripted(void) const;
     bool        IsInvestigating(void) const;

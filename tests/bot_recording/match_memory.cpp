@@ -28,6 +28,28 @@ int main()
     CHECK(bot.Risk(start, end, 100000) < .3f);
     CHECK(bot.Risk(start, end, 125300) == 0);
 
+    // A round travelling west gives a temporary bearing to the east.
+    MatchMemory directional;
+    directional.Hurt(start, 100, false, {-30, 0, 10});
+    const float forward = directional.Risk(start, end, 100);
+    CHECK(forward > .12f && forward < .2f);
+    CHECK(directional.Risk(start, {-512, 0, 0}, 100) == .12f);
+    CHECK(directional.Risk(start, {0, 512, 0}, 100) == .12f);
+    CHECK(directional.Risk({320, -200, 0}, {320, 200, 0}, 100) == forward);
+    CHECK(directional.Risk({320, -200, 128}, {320, 200, 128}, 100) == 0);
+    CHECK(directional.Risk({600, 0, 0}, end, 100) == 0);
+    CHECK(directional.Risk(start, end, 50) == 0);
+    CHECK(directional.Risk(start, end, 1000) < forward);
+    CHECK(directional.Risk(street, start, 12100) == directional.Risk(start, start, 12100));
+    CHECK(directional.Risk(start, start, 12100) > 0);
+    directional.Hurt(start, 200, false, {0, -1, 0});
+    CHECK(directional.Risk(start, end, 200) < forward); // same burst
+    directional.Hurt(start, 300, true, {0, -1, 0});
+    CHECK(directional.Risk(start, end, 300) == .45f);
+    CHECK(directional.Risk(start, {0, 512, 0}, 300) > .45f);
+    directional.EndMatch();
+    CHECK(directional.Risk(start, {0, 512, 0}, 300) == 0);
+
     const Point ray {1, 0, 0};
     auto        glance = [&](int now)
     {

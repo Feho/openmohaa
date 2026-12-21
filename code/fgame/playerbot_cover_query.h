@@ -15,12 +15,38 @@ namespace BotCover
     Result Find(Player& player, const Vector& threat, Vector& goal, bool& crouch, unsigned offset = 0);
     Result Recheck(Player& player, const Vector& threat, const Vector& goal, bool crouch);
 
+    // A low wall allows standing up. A full-height shelter requires a clear
+    // lean to the preferred side or the opposite one. Does not authorize fire.
+    Result Peek(Player& player, const Vector& threat, bool crouch, int& lean);
+
     // Check both heights in the same stance. A rail obscuring the head alone
     // and a low wall shielding just the torso are both insufficient.
     template<typename Probe>
     bool Protected(Probe& probe, bool crouch)
     {
         return probe.Hidden(crouch, true) && probe.Hidden(crouch, false);
+    }
+
+    template<typename Probe>
+    Result EvaluatePeek(Probe& probe, bool crouch, int& lean)
+    {
+        // Two protection rays, standing clearance and either one sight ray
+        // or a head sweep and a sight ray for each side.
+        if (!probe.Reserve(crouch ? 4 : 7)) {
+            return Result::Deferred;
+        }
+        if (!Protected(probe, crouch) || !probe.CanStand()) {
+            return Result::None;
+        }
+        int side = crouch ? 0 : (lean < 0 ? -1 : 1);
+        if (!probe.CanLook(side)) {
+            if (crouch || !probe.CanLook(-side)) {
+                return Result::None;
+            }
+            side = -side;
+        }
+        lean = side;
+        return Result::Found;
     }
 
     template<typename Probe>

@@ -16,6 +16,20 @@ struct Geometry {
     int                     frame = 1, calls = 0;
     bool                    clear = true, standingHead = true, standingTorso = true, lowHead = true, lowTorso = true;
 
+    bool canStand = true, left = true, right = true, over = true;
+
+    bool CanStand()
+    {
+        ++calls;
+        return canStand;
+    }
+
+    bool CanLook(int side)
+    {
+        calls += side ? 2 : 1;
+        return side ? (side > 0 ? right : left) : over;
+    }
+
     bool Reserve(unsigned n) { return budget.TryReserve(frame, n); }
 
     bool Reachable()
@@ -54,5 +68,29 @@ int main()
     CHECK(Evaluate(probe, duck) == Result::Deferred && !probe.calls);
     ++probe.frame;
     CHECK(Evaluate(probe, duck) == Result::Found && !duck);
+    Geometry peek;
+    int      lean = -1;
+    CHECK(EvaluatePeek(peek, false, lean) == Result::Found && lean == -1);
+    peek.left  = false;
+    peek.calls = 0;
+    CHECK(EvaluatePeek(peek, false, lean) == Result::Found && lean == 1);
+    CHECK(peek.calls == 7);
+    peek.right = false;
+    CHECK(EvaluatePeek(peek, false, lean) == Result::None && lean == 1);
+    peek.calls = 0;
+    CHECK(EvaluatePeek(peek, true, lean) == Result::Found && lean == 0);
+    CHECK(peek.calls == 4);
+    peek.over = false;
+    CHECK(EvaluatePeek(peek, true, lean) == Result::None);
+    peek.over     = true;
+    peek.canStand = false;
+    CHECK(EvaluatePeek(peek, true, lean) == Result::None);
+    peek.canStand = true;
+    peek.lowTorso = false;
+    CHECK(EvaluatePeek(peek, true, lean) == Result::None);
+    ++peek.frame;
+    CHECK(peek.Reserve(BotSpatial::TraceBudget - 6));
+    peek.calls = 0;
+    CHECK(EvaluatePeek(peek, false, lean) == Result::Deferred && !peek.calls);
     return 0;
 }

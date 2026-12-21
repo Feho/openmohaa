@@ -6,6 +6,7 @@
 #include "../corepp/container.h"
 #include "playerbot_match_memory.h"
 
+class Event;
 class Player;
 class DM_Team;
 
@@ -53,6 +54,8 @@ public:
     void                    ReserveZone(Vector pos);
     float                   PatrolCost(Vector from, Vector to) const;
     float                   PatrolRisk(Vector from, Vector to) const;
+    float                   RouteRisk(const Vector& from, const Vector& to) const;
+    void                    RecordDamage(const Vector& here, const Event& ev, bool fatal);
 
     int                          GetZoneCount() const;
     const Container<BeliefZone>& GetZones() const;

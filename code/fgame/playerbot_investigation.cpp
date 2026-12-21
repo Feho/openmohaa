@@ -884,7 +884,7 @@ void BotController::Damaged(const Event& ev)
     m_attention.Stimulus(level.inttime, .25f);
     if (sentAttacker) {
         const Vector here = controlledEnt->origin;
-        beliefMap.match.Hurt({here.x, here.y, here.z}, level.inttime, false);
+        beliefMap.RecordDamage(here, ev, false);
         if (sentAttacker == m_reaction.damageSource && level.inttime - m_reaction.damageTime < 750) {
             return;
         }

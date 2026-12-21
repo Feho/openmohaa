@@ -21,6 +21,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "playerbot_spatial.h"
+#include "playerbot_tactical_map.h"
+#include "playerbot_cover_query.h"
 #include "playerbot_combat_model.h"
 #include "playerbot_learning.h"
 #include "playerbot_observation.h"
@@ -400,7 +402,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
     return BotMoveClearReason::None;
 }
 
-Vector BotController::ProbeLOSPosition(BotTactics::Action action, int side)
+Vector BotController::ProbeLOSPosition(BotTactics::Search& search)
 {
     using BotTactics::Action;
     const Vector origin  = controlledEnt->origin;
@@ -410,9 +412,8 @@ Vector BotController::ProbeLOSPosition(BotTactics::Action action, int side)
         return vec_zero;
     }
     VectorNormalizeFast(forward);
-    const Vector lateral = Vector(-forward.y, forward.x, 0) * side;
-    if (action == Action::Feint) {
-        // A feint must look like a short withdrawal. Never path around an obstacle for it.
+    const Vector lateral(-forward.y, forward.x, 0);
+    if (search.action == Action::Feint) {
         const Vector   goal  = origin - forward * 96;
         auto           clear = BotLearn::CheckRoute(*controlledEnt, movement, (-forward).toYaw());
         BotLearn::Step end;
@@ -420,21 +421,81 @@ Vector BotController::ProbeLOSPosition(BotTactics::Action action, int side)
         return clear && clear({}, end, true) ? goal : vec_zero;
     }
 
-    // Probe one side at a time. Use world geometry so an unseen player
-    // crossing the remembered sight line cannot influence the choice.
-    for (float radius : {192.f, 320.f, 448.f}) {
-        const Vector goal = origin + lateral * radius + forward * (action == Action::Flank ? radius * .6f : -64.f);
-        if (action == Action::Flank) {
-            const Vector eye = goal + Vector(0, 0, controlledEnt->viewheight);
-            auto hit = BotSpatial::Trace(eye, vec_zero, vec_zero, m_enemy.lastAim, controlledEnt, MASK_SOLID, false, "BotFlank");
+    struct Option {
+        Vector goal;
+        float  cost;
+        int    side;
+        bool   low;
+    };
+
+    Option options[8];
+    int    count = 0;
+    auto   offer = [&](Vector goal, int side, bool shelter, bool low = false)
+    {
+        const float risk = beliefMap.RouteRisk(origin, goal);
+        const float cost = BotTactics::ApproachCost((goal - origin).length(), risk, beliefMap.caution, shelter);
+        int         i    = count++;
+        while (i && options[i - 1].cost > cost) {
+            options[i] = options[i - 1];
+            --i;
+        }
+        options[i] = {goal, cost, side, low};
+    };
+    const bool flank = search.action == Action::Flank;
+    for (int side : {search.side, -search.side}) {
+        for (float radius : {192.f, 320.f, 448.f}) {
+            offer(origin + lateral * (side * radius) + forward * (flank ? radius * .6f : -64.f), side, false);
+        }
+        // Bias retreats toward a surveyed obstacle on this side. Verify
+        // actual protection before awarding the bonus.
+        Vector shelter;
+        bool   crouch;
+        if (!flank
+            && BotTacticalMap::Cover(
+                origin + lateral * (side * 224.f) - forward * 96, m_combat.cover.threat, 144, shelter, crouch
+            )
+            && BotCover::Recheck(*controlledEnt, m_combat.cover.threat, shelter, crouch) == BotCover::Result::Found) {
+            offer(shelter, side, true, crouch);
+        }
+        if (search.alternate) {
+            break;
+        }
+    }
+
+    for (int i = 0; i < count; ++i) {
+        Vector goal = options[i].goal;
+        if (movement.IsPositionBanned(goal) || !BotSpatial::TryReserve(flank ? 2 : 1)) {
+            continue;
+        }
+        const auto ground = BotSpatial::Trace(
+            goal + Vector(0, 0, STEPSIZE),
+            Vector(MINS_X, MINS_Y, MINS_Z),
+            Vector(MAXS_X, MAXS_Y, MAXS_Z),
+            goal - Vector(0, 0, 48),
+            controlledEnt,
+            (MASK_PLAYERSOLID | CONTENTS_BOTCLIP) & ~CONTENTS_BODY,
+            qtrue,
+            "BotSearchGround"
+        );
+        if (ground.startsolid || ground.allsolid || ground.fraction == 1 || ground.plane.normal[2] < MIN_WALK_NORMAL) {
+            continue;
+        }
+        goal = ground.endpos;
+        if (flank) {
+            const Vector eye = goal + Vector(0, 0, DEFAULT_VIEWHEIGHT);
+            const auto   hit = BotSpatial::Sight(eye, m_enemy.lastAim, controlledEnt, "BotFlank");
             if (hit.startsolid || hit.fraction < 1) {
                 continue;
             }
         }
         if (!movement.IsPositionBanned(goal) && movement.CanMoveTo(goal)) {
+            search.side     = options[i].side;
+            search.lowCover = options[i].low;
             return goal;
         }
     }
+    // Both sides have already been exhausted.
+    search.alternate = true;
     return vec_zero;
 }
 
@@ -448,6 +509,7 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
     m_combat.attackTime       = m_combat.lastSeenTime + BotTactics::Search::Lifetime;
     intent.aimType            = BotAimDirective::AimAtPoint;
     intent.aimTarget          = m_enemy.lastAim;
+    bool         resume       = false;
     const Action previous     = search.action;
     const int    previousSide = search.side;
     if (age >= BotTactics::Search::Lifetime) {
@@ -461,16 +523,54 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
         search.Begin(
             now, (m_enemy.lastPos - origin).length(), window, pressured, Q_clamp_int(BotRandomInt(10) + bias, 0, 9)
         );
+        search.ConsiderRisk(beliefMap.RouteRisk(origin, m_enemy.lastPos), beliefMap.caution);
+    } else if (search.viaCover && (m_combat.searchGoal - origin).lengthSquared() <= Square(48.f)) {
+        const bool protectedHere = BotCover::Recheck(*controlledEnt, m_combat.cover.threat, origin, search.lowCover)
+                                == BotCover::Result::Found;
+        if (search.PauseAtCover(now, protectedHere)) {
+            intent.moveClearReason = BotMoveClearReason::CombatStop;
+            intent.run             = false;
+            intent.leanDir         = 0;
+            intent.upmove          = search.lowCover ? -127 : 0;
+            return;
+        }
+        search.viaCover = search.lowCover = false;
+        resume                            = true;
     } else {
         search.Advance(now, age, (m_combat.searchGoal - origin).length(), movement.IsMoving());
     }
 
-    if (previous == Action::None || search.action != previous || search.side != previousSide) {
+    if (resume || previous == Action::None || search.action != previous || search.side != previousSide) {
         while (search.action != Action::Hold && search.action != Action::Leave) {
-            Vector goal =
-                search.action == Action::Pursue ? m_enemy.lastPos : ProbeLOSPosition(search.action, search.side);
+            Vector goal = resume                          ? m_combat.searchDestination
+                        : search.action == Action::Pursue ? m_enemy.lastPos
+                                                          : ProbeLOSPosition(search);
             if (goal != vec_zero && !movement.IsPositionBanned(goal)
-                && (search.action != Action::Pursue || movement.CanMoveTo(goal))) {
+                && ((!resume && search.action != Action::Pursue) || movement.CanMoveTo(goal))) {
+                search.risk = beliefMap.RouteRisk(origin, goal);
+                // One protected intermediate waypoint, with no extension to
+                // the search deadline. Revalidate the final leg on arrival.
+                if (!resume && (search.action == Action::Flank || search.action == Action::Pursue) && search.risk >= .2f
+                    && (goal - origin).lengthSquared() >= Square(288.f)) {
+                    Vector via;
+                    bool   low;
+                    if (BotTacticalMap::Cover((origin + goal) * .5f, m_combat.cover.threat, 128, via, low)
+                        && BotTactics::StageApproach(
+                            (goal - origin).length(),
+                            (via - origin).length(),
+                            (goal - via).length(),
+                            search.risk,
+                            beliefMap.RouteRisk(origin, via)
+                        )
+                        && !movement.IsPositionBanned(via)
+                        && BotCover::Recheck(*controlledEnt, m_combat.cover.threat, via, low) == BotCover::Result::Found
+                        && movement.CanMoveTo(via)) {
+                        m_combat.searchDestination = goal;
+                        goal                       = via;
+                        search.viaCover            = true;
+                        search.lowCover            = low;
+                    }
+                }
                 m_combat.searchGoal = goal;
                 search.Issued(now, (goal - origin).length());
                 intent.moveType    = BotMoveRequestType::MoveTo;
@@ -478,6 +578,7 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
                 intent.moveTarget  = goal;
                 break;
             }
+            resume = false;
             search.Blocked();
         }
         if (search.action == Action::Leave && BotLearn::Reaction::Recognized(now, m_combat.lastSeenTime)) {
@@ -487,18 +588,26 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
         if (g_bot_debug_reaction->integer >= 2) {
             static constexpr const char *names[] = {"none", "hold", "pursue", "flank", "relocate", "feint", "leave"};
             gi.Printf(
-                "BOT %d search %s side=%d alternate=%d age=%d\n",
+                "BOT %d search %s side=%d alternate=%d age=%d risk=%.2f via=%d resume=%d\n",
                 controlledEnt->entnum,
                 names[int(search.action)],
                 search.side,
                 int(search.alternate),
-                age
+                age,
+                search.risk,
+                int(search.viaCover),
+                int(resume)
             );
         }
     }
-    intent.run = search.action != Action::Hold && (search.action != Action::Flank || search.best > 192);
+    intent.run = search.Run();
     if (search.action == Action::Hold || search.action == Action::Leave) {
         intent.moveClearReason = BotMoveClearReason::CombatStop;
+        if (search.action == Action::Hold && search.lowCover
+            && BotCover::Recheck(*controlledEnt, m_combat.cover.threat, origin, true) == BotCover::Result::Found) {
+            intent.leanDir = 0;
+            intent.upmove  = -127;
+        }
         if (search.action == Action::Leave) {
             ClearEnemy();
         }
@@ -632,7 +741,10 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
         m_combat.motion.Interrupt();
     }
     Weapon *pWeap = snapshot.attackActive ? controlledEnt->GetActiveWeapon(WEAPON_MAIN) : nullptr;
-    const bool covering = AdvanceCover(intent, pWeap, permit && validFocus && !snapshot.objectiveActive);
+    // Reacquiring the same opponent may start a fresh reaction clock while
+    // already peeking. Keep the stance, but wait for that clock before firing.
+    control.engaged = validFocus && (permit || m_combat.cover.plan.Exposing() || m_combat.cover.plan.Holding());
+    const bool covering = AdvanceCover(intent, pWeap, control.Permitted() && !snapshot.objectiveActive);
     if (snapshot.attackActive) {
         bool    bMelee     = false;
         bool    bCanSee    = false;
@@ -647,9 +759,15 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
 
         // A retreat can still use the ordinary trigger and aim checks with a
         // mobile firearm. Never interrupt the approach to stop for a shot.
-        if (covering && (m_combat.cover.plan.Holding() || !m_enemy.visible || pWeap->GetMaxFireMovement() < 1
-                         || !pWeap->HasAmmoInClip(FIRE_PRIMARY) || pWeap->GetState() == WEAPON_RELOADING)) {
-            return intent;
+        if (covering) {
+            const auto& cover = m_combat.cover;
+            const bool exposed = cover.lean ? controlledEnt->client->ps.fLeanAngle * cover.lean > 0
+                                            : controlledEnt->viewheight > int(CROUCH_VIEWHEIGHT);
+            if (!permit || cover.plan.Holding() || !m_enemy.visible
+                || (cover.plan.Exposing() ? !exposed : pWeap->GetMaxFireMovement() < 1)
+                || !pWeap->HasAmmoInClip(FIRE_PRIMARY) || pWeap->GetState() == WEAPON_RELOADING) {
+                return intent;
+            }
         }
 
         // A queued return can leave the grenade in hand until the next server frame.
@@ -741,7 +859,9 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
                           m_iLastFireTime && level.inttime - m_iLastFireTime <= 600 ? BotLearn::Phase::Engage
                                                                                     : BotLearn::Phase::Exposure
                    );
-            intent.leanDir = posture ? m_posture.Lean() : 0;
+            if (!covering) {
+                intent.leanDir = posture ? m_posture.Lean() : 0;
+            }
             if (!pWeap || (pWeap->GetState() != WEAPON_READY && pWeap->GetState() != WEAPON_FIRING)
                 || controlledEnt->GetNewActiveWeapon() || m_scriptControl.reloadRequested) {
                 m_combat.pendingSwitch = {};

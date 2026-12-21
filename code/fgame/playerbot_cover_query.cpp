@@ -59,6 +59,45 @@ namespace BotCover
                 return true;
             }
 
+            bool CanStand() const
+            {
+                const auto hit = BotSpatial::Trace(
+                    spot,
+                    player.mins,
+                    Vector(MAXS_X, MAXS_Y, MAXS_Z),
+                    spot,
+                    &player,
+                    MASK_PLAYERSOLID | CONTENTS_BOTCLIP,
+                    qtrue,
+                    "BotPeekStand"
+                );
+                return !hit.startsolid && !hit.allsolid && hit.fraction == 1;
+            }
+
+            bool CanLook(int side) const
+            {
+                Vector eye = spot + Vector(0, 0, DEFAULT_VIEWHEIGHT);
+                if (side) {
+                    Vector right;
+                    Vector(0, player.GetViewAngles()[YAW], 0).AngleVectors(nullptr, &right);
+                    const Vector box(6, 6, 6);
+                    // A 40 degree lean about the camera pivot moves the eye 18 units across and 6 down.
+                    const Vector end = eye + right * (18.f * side) - Vector(0, 0, 6);
+                    const auto   sweep =
+                        BotSpatial::Trace(eye, vec_zero - box, box, end, &player, MASK_SOLID, qfalse, "BotPeekHead");
+                    if (sweep.startsolid || sweep.allsolid || sweep.fraction < 1) {
+                        return false;
+                    }
+                    eye = end;
+                }
+                // A clear line to the remembered point says nothing about an
+                // enemy still being there. Only perception can reacquire it.
+                const auto ray = BotSpatial::Trace(
+                    eye, vec_zero, vec_zero, threat, &player, MASK_SOLID & ~CONTENTS_BODY, qfalse, "BotPeekSight"
+                );
+                return !ray.startsolid && !ray.allsolid && ray.fraction == 1;
+            }
+
             bool Hidden(bool crouch, bool head) const
             {
                 const float  height = crouch ? CROUCH_VIEWHEIGHT : DEFAULT_VIEWHEIGHT;
@@ -126,6 +165,12 @@ namespace BotCover
             }
         }
         return Result::None;
+    }
+
+    Result Peek(Player& player, const Vector& threat, bool crouch, int& lean)
+    {
+        Probe probe {player, threat, player.origin};
+        return EvaluatePeek(probe, crouch, lean);
     }
 
     Result Recheck(Player& player, const Vector& threat, const Vector& goal, bool crouch)

@@ -304,6 +304,24 @@ float BotBeliefMap::PatrolCost(Vector from, Vector to) const
 
 float BotBeliefMap::PatrolRisk(Vector from, Vector to) const
 {
+    return RouteRisk(from, to);
+}
+
+void BotBeliefMap::RecordDamage(const Vector& here, const Event& ev, bool fatal)
+{
+    BotBeliefs::Point incoming {};
+    if (ev.NumArgs() >= 9 && ev.GetFloat(2) > 0) {
+        const int cause = ev.GetInteger(9);
+        if (cause == MOD_BULLET || cause == MOD_FAST_BULLET || cause == MOD_SHOTGUN) {
+            const Vector direction = ev.GetVector(5);
+            incoming = {direction.x, direction.y, 0};
+        }
+    }
+    match.Hurt({here.x, here.y, here.z}, level.inttime, fatal, incoming);
+}
+
+float BotBeliefMap::RouteRisk(const Vector& from, const Vector& to) const
+{
     return match.Risk({from.x, from.y, from.z}, {to.x, to.y, to.z}, level.inttime);
 }
 

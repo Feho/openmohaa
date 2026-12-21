@@ -1658,6 +1658,9 @@ void BotController::UpdateBotStates(void)
         }
     }
     ExecuteResolvedCommand(command);
+    if (m_combat.cover.plan.Exposing() && command.leanDir) {
+        ApplyCoverLean();
+    }
 
     if (command.sequence.direct) {
         // The command already holds the exact keys and view of the sequence
@@ -2291,7 +2294,11 @@ void BotController::Killed(const Event& ev)
     Entity *attacker = ev.GetEntity(1);
     if (attacker && attacker != controlledEnt && attacker->IsSubclassOfSentient()) {
         const Vector here = controlledEnt->origin;
-        beliefMap.match.Hurt({here.x, here.y, here.z}, level.inttime, true);
+        if (IsValidEnemy(static_cast<Sentient *>(attacker))) {
+            beliefMap.RecordDamage(here, ev, true);
+        } else {
+            beliefMap.match.Hurt({here.x, here.y, here.z}, level.inttime, true);
+        }
         if (g_bot_debug_reaction->integer >= 2) {
             gi.Printf("BOT %d death risk %.2f\n", controlledEnt->entnum, beliefMap.PatrolRisk(here, here));
         }

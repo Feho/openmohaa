@@ -18,8 +18,9 @@ namespace BotBeliefs
 
         struct Crossing {
             Point spot {};
-            int   time   = 0;
-            float weight = 0;
+            int   time     = 0;
+            float weight   = 0;
+            float bearingX = 0, bearingY = 0;
         };
 
         struct Habit {
@@ -60,10 +61,18 @@ namespace BotBeliefs
             }
         }
 
-        void Hurt(Point p, int now, bool fatal)
+        void Hurt(Point p, int now, bool fatal, Point incoming = {})
         {
             if (ended) {
                 return;
+            }
+            Crossing injury {p, now, fatal ? deathWeight : injuryWeight};
+            // Damage carries the direction of travel. Discard magnitude and
+            // elevation, neither gives the range or position of the shooter.
+            float length = std::hypot(incoming.x, incoming.y);
+            if (std::isfinite(length) && length > .001f) {
+                injury.bearingX = -incoming.x / length;
+                injury.bearingY = -incoming.y / length;
             }
             Crossing *oldest = &crossings.front();
             for (auto& c : crossings) {
@@ -71,7 +80,7 @@ namespace BotBeliefs
                     // A burst counts once. Upgrade its injury to a death.
                     if (now - c.time < 3000 && c.weight == injuryWeight) {
                         if (fatal) {
-                            c = {p, now, deathWeight};
+                            c = injury;
                         }
                         return;
                     }
@@ -80,27 +89,42 @@ namespace BotBeliefs
                     oldest = &c;
                 }
             }
-            *oldest = {p, now, fatal ? deathWeight : injuryWeight};
+            *oldest = injury;
         }
 
-        // Straight-line estimate for comparing patrol candidates, never a path veto.
+        // Straight-line estimate for comparing route candidates, never a path veto.
         float Risk(Point from, Point to, int now) const
         {
             float risk = 0;
             float dx = to.x - from.x, dy = to.y - from.y;
-            float length2 = dx * dx + dy * dy;
+            float length2   = dx * dx + dy * dy;
+            auto  proximity = [&](Point center, float radius)
+            {
+                const float dot = (center.x - from.x) * dx + (center.y - from.y) * dy;
+                const float t   = length2 > 0 ? std::clamp(dot / length2, 0.f, 1.f) : 1.f;
+                const Point nearPoint {from.x + t * dx, from.y + t * dy, from.z + t * (to.z - from.z)};
+                if (std::fabs(nearPoint.z - center.z) >= 80) {
+                    return 0.f;
+                }
+                return std::max(0.f, 1 - DistanceSquared(nearPoint, center) / (radius * radius));
+            };
             for (const auto& c : crossings) {
                 int age = now - c.time;
                 if (!c.weight || age < 0 || age >= 120000) {
                     continue;
                 }
-                float dot = (c.spot.x - from.x) * dx + (c.spot.y - from.y) * dy;
-                float t   = length2 > 0 ? std::clamp(dot / length2, 0.f, 1.f) : 1.f;
-                Point nearPoint {from.x + t * dx, from.y + t * dy, from.z + t * (to.z - from.z)};
-                if (std::fabs(nearPoint.z - c.spot.z) < 80) {
-                    float d = DistanceSquared(nearPoint, c.spot);
-                    risk += c.weight * (1 - age / 120000.f) * std::max(0.f, 1 - d / (256 * 256));
+                float exposure = (1 - age / 120000.f) * proximity(c.spot, 256);
+                // A short, widening sector discourages running into recent fire.
+                // Keep one cost per crossing even where the samples overlap.
+                if (age < 12000 && (c.bearingX || c.bearingY)) {
+                    auto ahead = [&](float offset) -> Point
+                    {
+                        return {c.spot.x + offset * c.bearingX, c.spot.y + offset * c.bearingY, c.spot.z};
+                    };
+                    const float sector = std::max(proximity(ahead(128), 128), proximity(ahead(320), 192));
+                    exposure           = std::max(exposure, 1.6f * (1 - age / 12000.f) * sector);
                 }
+                risk += c.weight * exposure;
             }
             return std::min(.85f, risk);
         }

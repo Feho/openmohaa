@@ -12,6 +12,36 @@ using namespace BotTactics;
 
 int main()
 {
+    CHECK(ApproachCost(320, .05f, 1, false) < ApproachCost(192, .45f, 1, false));
+    CHECK(ApproachCost(320, 0, 1, true) < ApproachCost(192, 0, 1, false));
+    CHECK(ApproachCost(320, .6f, 1, true) > ApproachCost(192, 0, 1, false));
+    CHECK(StageApproach(400, 210, 220, .3f, .15f));
+    CHECK(!StageApproach(400, 210, 220, .3f, .5f));
+    CHECK(!StageApproach(400, 300, 235, .3f, .1f));
+    CHECK(!StageApproach(400, 310, 92, .3f, .1f));
+    CHECK(!StageApproach(400, 210, 220, .05f, .01f));
+
+    Search exposed;
+    exposed.Begin(0, 500, false, false, 4);
+    exposed.ConsiderRisk(.3f, 1);
+    CHECK(exposed.action == Action::Pursue);
+    exposed.ConsiderRisk(.3f, 1.65f);
+    CHECK(exposed.action == Action::Flank);
+    exposed.Issued(0, 150);
+    CHECK(!exposed.Run());
+    exposed.risk = .18f;
+    CHECK(exposed.Run());
+    exposed.viaCover = true;
+    CHECK(!exposed.PauseAtCover(300, false));
+    CHECK(exposed.PauseAtCover(400, true));
+    CHECK(exposed.PauseAtCover(699, true));
+    CHECK(!exposed.PauseAtCover(700, true));
+    exposed.Blocked();
+    CHECK(!exposed.PauseAtCover(750, true));
+    CHECK(!exposed.viaCover && exposed.alternate);
+    exposed.Advance(3500, Search::Lifetime, 145, true);
+    CHECK(exposed.action == Action::Leave);
+
     Search window;
     window.Begin(100, 700, true, false, 3);
     window.Advance(1450, 1400, 0, false);

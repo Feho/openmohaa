@@ -12,14 +12,51 @@ namespace BotTactics
         Leave
     };
 
+    // Estimate exposure along the approach. A modest detour is worthwhile
+    // when it avoids a known firing lane. Ties retain the sampled side.
+    constexpr float ApproachCost(float distance, float risk, float caution, bool shelter)
+    {
+        return distance + 480.f * risk * caution - (shelter ? 180.f : 0.f);
+    }
+
+    constexpr bool StageApproach(float distance, float first, float remaining, float risk, float firstRisk)
+    {
+        return distance >= 288 && first >= 96 && remaining >= 96 && first + remaining <= distance * 1.15f && risk >= .2f
+            && firstRisk <= risk;
+    }
+
     // One search per lost sighting. The controller supplies only remembered contact
     // geometry and the bot's own progress. No entity is retained here.
     struct Search {
         static constexpr int Lifetime = 3500;
         Action               action   = Action::None;
         int                  side = 1, until = 0, progressAt = 0;
-        float                best      = 0;
-        bool                 alternate = false;
+        float                best       = 0;
+        bool                 alternate  = false;
+        bool                 viaCover   = false;
+        float                risk       = 0;
+        bool                 lowCover   = false;
+        int                  pauseUntil = 0;
+
+        bool PauseAtCover(int now, bool protectedHere)
+        {
+            if (!viaCover || !protectedHere) {
+                return false;
+            }
+            if (!pauseUntil) {
+                pauseUntil = now + 300;
+            }
+            return now < pauseUntil;
+        }
+
+        void ConsiderRisk(float directRisk, float caution)
+        {
+            if (action == Action::Pursue && directRisk * caution >= .4f) {
+                action = Action::Flank;
+            }
+        }
+
+        bool Run() const { return action != Action::Hold && (action != Action::Flank || best > 192 || risk >= .16f); }
 
         void Begin(int now, float range, bool window, bool pressured, int roll)
         {
@@ -45,6 +82,8 @@ namespace BotTactics
 
         void Blocked()
         {
+            viaCover = lowCover = false;
+            pauseUntil          = 0;
             if (alternate || action == Action::Feint) {
                 action = Action::Leave;
                 return;
