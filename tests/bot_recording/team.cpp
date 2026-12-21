@@ -84,6 +84,10 @@ int main()
     };
     CHECK(policy(Mode::Solo, true, true, Task::Guard).task == Task::None);
     CHECK(policy(Mode::Team, true, true).task == Task::None);
+    CHECK(policy(Mode::Team, true, false, Task::Plant).task == Task::Plant);
+    CHECK(policy(Mode::Team, false, true, Task::Defuse).urgent);
+    CHECK(policy(Mode::Round, false, false, Task::Guard).task == Task::Guard);
+    CHECK(Decide(Mode::Team, false, false, 3, false, false, false, false, Task::Plant).task == Task::None);
     CHECK(policy(Mode::Round, false, false).caution > 1);
     CHECK(
         Decide(Mode::Round, false, false, 1, false, false, false, false, Task::None).caution

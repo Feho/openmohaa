@@ -53,7 +53,7 @@ namespace BotTeam
         if (late && trailing) {
             policy.caution *= .7f;
         }
-        if (mode == Mode::Team || mode == Mode::Round || !marker) {
+        if (!marker || (authored == Task::None && (mode == Mode::Team || mode == Mode::Round))) {
             return policy;
         }
         if (authored != Task::None) {

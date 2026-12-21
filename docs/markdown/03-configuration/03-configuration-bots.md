@@ -57,6 +57,15 @@ level bot_setobjective axis clear
 level bot_setobjective allies clear
 ```
 
+Explicit tasks also work in Team Deathmatch and Team Rounds. Free-for-all ignores them. To assign a carrier and an escort independently, pass a bot player entity in place of the team. Renew each individual order every half second while needed. It expires after two seconds, on death or on a team change. A personal task overrides the team task for that bot and leaves the shared team slot available.
+
+```text
+level bot_setobjective local.carrier plant local.stand local.look local.bomb_trigger
+level bot_setobjective local.escort guard local.cover local.entrance
+```
+
+Use `level bot_setobjective local.carrier clear` to cancel an individual assignment immediately.
+
 Orders are scoped to this level. Direct bot script controls take priority. After release the bot evaluates the current task again. Use `g_bot_debug_reaction 2` briefly to see queued and received reports, assignments, arrivals and Use attempts. Check the map’s own trigger or objective state to confirm completion.
 
 ### `g_bot_style_seed`

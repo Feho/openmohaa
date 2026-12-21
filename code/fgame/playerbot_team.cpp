@@ -52,6 +52,7 @@ void BotControllerManager::LeaveTeam(int slot)
     board.Leave(slot);
     roles.Leave(slot);
     if (unsigned(slot) < nextWoundCue.size()) {
+        assignments[slot] = {};
         nextWoundCue[slot] = 0;
     }
 }
@@ -121,7 +122,8 @@ void BotController::RefreshTeam()
     if (m_grenade.avoidTime > now) {
         manager.roles.Leave(slot);
     }
-    const auto&  order     = manager.objectives[team];
+    const bool   personal  = manager.assignments[slot].expiresAt > now;
+    const auto&  order     = personal ? manager.assignments[slot] : manager.objectives[team];
     const bool   authored  = order.task != Task::None;
     const Vector marker    = authored ? order.stand : Compass(team);
     const bool   available = authored ? (!order.requiresUse || order.usable) : marker != vec_zero;
@@ -131,11 +133,14 @@ void BotController::RefreshTeam()
                 && (order.task != m_team.goal.task || order.look != m_team.goal.look
                     || order.usable != m_team.goal.usable))
             || m_combat.attackTime > now || m_grenade.avoidTime > now || (!m_team.urgent && m_curious.time > now)) {
-            ReleaseObjective(500);
+            ReleaseObjective(personal ? 0 : 500);
         } else if (now >= m_team.deadline || (m_team.holdUntil && now >= m_team.holdUntil)
                    || (m_team.issued && !movement.IsMoving()
                        && (marker - controlledEnt->origin).lengthSquared() > Square(authored ? 24.f : 256.f))) {
-            ReleaseObjective(7000);
+            // The script chooses the replacement for a personal assignment.
+            // Keep path failure backoff, but allow a renewed guard to stay.
+            const bool held = m_team.holdUntil && now >= m_team.holdUntil;
+            ReleaseObjective(personal && held ? 0 : 7000);
         }
     }
     if (m_team.goal.task != Task::None && m_team.urgent) {
@@ -174,7 +179,7 @@ void BotController::RefreshTeam()
         [&](const Member& member)
         {
             beliefMap.ReserveZone(Vector(member.goal.x, member.goal.y, member.goal.z));
-            assigned |= member.objective;
+            assigned |= !personal && member.objective;
         }
     );
     const bool allies     = team == TEAM_ALLIES;
@@ -228,7 +233,7 @@ void BotController::RefreshTeam()
     if (policy.urgent) {
         EndInvestigation("urgent objective", false);
     }
-    manager.board.Reserve(slot, team, Position(marker), true, now);
+    manager.board.Reserve(slot, team, Position(marker), !personal, now);
 }
 
 BotTacticalIntent BotController::ObjectiveIntent()
@@ -260,8 +265,14 @@ BotTacticalIntent BotController::ObjectiveIntent()
     intent.aimTarget       = authored ? goal.look : goal.stand + Vector(0, 0, 48);
     if (goal.requiresUse && goal.usable && !controlledEnt->GetLadder() && m_reaction.lookUntil <= level.inttime) {
         // Use the same view-dependent candidate set as Player::DoUse, including trigger_use volumes.
-        intent.useObjective =
-            !controlledEnt->GetVehicle() && !controlledEnt->GetTurret() && controlledEnt->canUse(goal.usable, true);
+        // Use fires on the rising edge. A wide trigger can enter the use box
+        // before the bot faces the narrower target checked by the script.
+        const Vector delta = goal.look - controlledEnt->EyePosition();
+        const float  yaw   = RAD2DEG(atan2f(delta.y, delta.x));
+        const bool aligned =
+            delta.lengthXY() < 1.f || fabsf(AngleSubtract(yaw, controlledEnt->GetViewAngles()[YAW])) < 8.f;
+        intent.useObjective = aligned && !controlledEnt->GetVehicle() && !controlledEnt->GetTurret()
+                           && controlledEnt->canUse(goal.usable, true);
     }
     return intent;
 }

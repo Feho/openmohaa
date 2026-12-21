@@ -857,6 +857,7 @@ struct BotObjective {
     Vector look = vec_zero;
     SafePtr<Entity> usable;
     bool requiresUse = false;
+    int expiresAt = 0; // Individual orders are renewed by the map script.
 };
 
 struct BotTeamState {
@@ -1160,6 +1161,7 @@ public:
     void LeaveTeam(int slot);
     void AllyWounded(Player *ally);
     std::array<BotObjective, TEAM_MAX> objectives;
+    std::array<BotObjective, MAX_CLIENTS> assignments;
     void ForgetOpponent(int slot, Player *changedTeam = nullptr);
     void EndMatch();
 

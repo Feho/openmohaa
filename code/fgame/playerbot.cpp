@@ -2552,6 +2552,7 @@ void BotControllerManager::Cleanup()
     roles = {};
     nextWoundCue = {};
     objectives = {};
+    assignments = {};
     int i;
 
     BotController::Init();
@@ -2579,6 +2580,7 @@ void BotControllerManager::EndMatch()
     roles = {};
     nextWoundCue = {};
     objectives = {};
+    assignments = {};
     if (g_bot_debug_reaction->integer >= 2) {
         gi.Printf("BOT clearing match memory for %d controllers\n", controllers.NumObjects());
     }

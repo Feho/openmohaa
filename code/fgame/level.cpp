@@ -662,9 +662,9 @@ Event EV_Level_BotSetObjective
     "bot_setobjective",
     EV_DEFAULT,
     "ssVVE",
-    "team task stand look usable",
+    "team_or_bot task stand look usable",
     "Set a team task (plant, defuse, advance, guard, rescue) at a stand and look point. "
-    "An optional entity permits use on direct contact. Pass team and clear to remove the task.",
+    "Pass a bot instead of a team for a two-second assignment. Optional entity enables use. Clear removes the task.",
     EV_NORMAL
 );
 
@@ -2235,12 +2235,25 @@ void Level::EventSetBombPlantTeam(Event *ev)
 
 void Level::EventBotSetObjective(Event *ev)
 {
-    const auto side = ev->GetConstString(1);
-    if (side != STRING_ALLIES && side != STRING_AXIS) {
-        ScriptError("bot_setobjective requires allies or axis");
-        return;
+    auto& manager = botManager.getControllerManager();
+    const bool personal = ev->IsEntityAt(1);
+    BotObjective *destination;
+    if (personal) {
+        Entity *bot = ev->GetEntity(1);
+        if (!bot || unsigned(bot->entnum) >= manager.assignments.size() || !manager.findController(bot)) {
+            ScriptError("bot_setobjective requires a bot player");
+            return;
+        }
+        destination = &manager.assignments[bot->entnum];
+    } else {
+        const auto side = ev->GetConstString(1);
+        if (side != STRING_ALLIES && side != STRING_AXIS) {
+            ScriptError("bot_setobjective requires allies, axis or a bot");
+            return;
+        }
+        destination = &manager.objectives[side == STRING_ALLIES ? TEAM_ALLIES : TEAM_AXIS];
     }
-    auto& order = botManager.getControllerManager().objectives[side == STRING_ALLIES ? TEAM_ALLIES : TEAM_AXIS];
+    auto& order = *destination;
     const str name = ev->GetString(2);
     if (name == "clear") {
         order = {};
@@ -2272,6 +2285,9 @@ void Level::EventBotSetObjective(Event *ev)
         }
         next.usable = target;
         next.requiresUse = true;
+    }
+    if (personal) {
+        next.expiresAt = level.inttime + 2000;
     }
     order = next;
 }
