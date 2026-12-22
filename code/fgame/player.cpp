@@ -1602,6 +1602,12 @@ Event EV_Player_Dive
     "Makes the player dive into prone position.",
     EV_NORMAL
 );
+Event EV_Player_StartObserverCamera("startobservercamera", EV_DEFAULT, "vff", "origin speed seconds",
+                                    "Start a fixed-height overhead camera with free horizontal movement.", EV_NORMAL);
+Event EV_Player_StopObserverCamera("stopobservercamera", EV_DEFAULT, NULL, NULL, "Restore the player view.", EV_NORMAL);
+Event EV_Player_ObserverStatus("observerstatus", EV_DEFAULT, NULL, NULL,
+                               "0 inactive, 1 aiming, 2 target confirmed.", EV_GETTER);
+Event EV_Player_ObserverTarget("observertarget", EV_DEFAULT, NULL, NULL, "Confirmed surface position.", EV_GETTER);
 Event EV_Player_FreezeControls
 (
     "freezecontrols",
@@ -2157,6 +2163,10 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Player_AdminRights,              &Player::AdminRights                  },
     {&EV_Player_BindWeap,                 &Player::BindWeap                     },
     {&EV_Player_Dive,                     &Player::Dive                         },
+    {&EV_Player_StartObserverCamera,       &Player::StartObserverCamera          },
+    {&EV_Player_StopObserverCamera,        &Player::StopObserverCamera           },
+    {&EV_Player_ObserverStatus,            &Player::GetObserverStatus            },
+    {&EV_Player_ObserverTarget,            &Player::GetObserverTarget            },
     {&EV_Player_FreezeControls,           &Player::FreezeControls               },
     {&EV_Player_SetTeam,                  &Player::EventSetTeam                 },
     {&EV_Player_GetConnState,             &Player::GetConnState                 },
@@ -2445,6 +2455,7 @@ Player::Player()
 
 Player::~Player()
 {
+    StopObserver();
     int          i, num;
     Conditional *cond;
 
@@ -2485,6 +2496,7 @@ static qboolean logfile_started = qfalse;
 
 void Player::Init(void)
 {
+    StopObserver();
     InitClient();
     InitPhysics();
     InitPowerups();
@@ -3328,6 +3340,7 @@ void Player::Dead(Event *ev)
 
 void Player::Killed(Event *ev)
 {
+    StopObserver();
     if (g_gametype->integer != GT_SINGLE_PLAYER && ev->NumArgs() >= 9) {
         BotCapture::Death(this, ev->GetEntity(1), ev->GetEntity(3), ev->GetInteger(9));
     }
@@ -4248,7 +4261,7 @@ void Player::ClientMove(usercmd_t *ucmd)
         ~(PMF_FROZEN | PMF_NO_PREDICTION | PMF_NO_MOVE | PMF_DUCKED | PMF_TURRET | PMF_VIEW_PRONE | PMF_VIEW_DUCK_RUN
           | PMF_VIEW_JUMP_START);
 
-    if (level.playerfrozen || m_bFrozen) {
+    if (level.playerfrozen || m_bFrozen || observerCamera) {
         client->ps.pm_flags |= PMF_FROZEN;
     }
 
@@ -4721,6 +4734,26 @@ void Player::ClientThink(void)
 
     if ((current_ucmd->serverTime - client->ps.commandTime) < 1) {
         return;
+    }
+
+    // Keep the engine's original command intact for subsequent frames.
+    struct CommandScope {
+        usercmd_t *original;
+
+        ~CommandScope() { current_ucmd = original; }
+    } scope {current_ucmd};
+
+    usercmd_t filtered;
+    if (observerCamera || observerButtons) {
+        filtered     = *current_ucmd;
+        current_ucmd = &filtered;
+        if (observerCamera) {
+            FilterObserverCommand(filtered);
+        } else {
+            // Swallow confirmation/cancellation until released, including across the view cut.
+            observerButtons &= filtered.buttons & (BUTTON_USE | BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT);
+            filtered.buttons &= ~observerButtons;
+        }
     }
 
     TickSprint();
@@ -8050,6 +8083,9 @@ and right after spawning
 */
 void Player::EndFrame(void)
 {
+    if (observerCamera && (camera != observerCamera || level.intermissiontime || level.time >= observerDeadline)) {
+        StopObserver();
+    }
     FinishMove();
     UpdateStats();
     UpdateMusic();
@@ -9564,6 +9600,7 @@ void Player::EquipWeapons_ver8()
 
 void Player::Spectator(void)
 {
+    StopObserver();
     if (!IsSpectator()) {
         respawn_time = level.time + 1.0f;
     }
@@ -9946,6 +9983,7 @@ void Player::SetDM_Team(DM_Team *team)
     }
 
     if (previousTeam != dm_team) {
+        StopObserver();
         BotCapture::Boundary(this);
         botManager.getControllerManager().ForgetOpponent(entnum, this);
     }
@@ -12987,6 +13025,104 @@ void Player::EventSetTeam(Event *ev)
     SetTeam(teamType);
 
     gi.DPrintf("Player::SetTeam : Player is now on team \"%s\"\n", team_name.c_str());
+}
+
+void Player::StartObserverCamera(Event *ev)
+{
+    if (camera || observerCamera || m_pVehicle || m_pTurret || IsDead() || IsSpectator()
+        || g_gametype->integer == GT_SINGLE_PLAYER || level.intermissiontime) {
+        return;
+    }
+
+    Vector start   = ev->GetVector(1);
+    observerSpeed  = ev->GetFloat(2);
+    float duration = ev->GetFloat(3);
+    if (observerSpeed <= 0 || duration <= 0) {
+        return;
+    }
+
+    // Keep the near plane inside the world, including at the edges of the skybox.
+    trace_t test =
+        G_Trace(start, Vector(-8, -8, -8), Vector(8, 8, 8), start, this, MASK_SOLID, false, "observer start");
+    if (test.startsolid || test.allsolid) {
+        return;
+    }
+
+    observerConfirmed = false;
+    observerButtons   = buttons | BUTTON_USE;
+    observerDeadline  = level.time + duration;
+    observerCamera    = new Camera;
+    observerCamera->setOrigin(start);
+    observerCamera->setAngles(Vector(90, 0, 0));
+    SetCamera(observerCamera, 0);
+}
+
+void Player::StopObserver()
+{
+    if (!observerCamera) {
+        return;
+    }
+    if (camera == observerCamera) {
+        SetCamera(NULL, 0);
+    }
+    observerCamera->PostEvent(EV_Remove, 0);
+    observerCamera    = NULL;
+    observerConfirmed = false;
+}
+
+void Player::StopObserverCamera(Event *ev)
+{
+    StopObserver();
+}
+
+void Player::GetObserverStatus(Event *ev)
+{
+    ev->AddInteger(observerCamera ? (observerConfirmed ? 2 : 1) : 0);
+}
+
+void Player::GetObserverTarget(Event *ev)
+{
+    ev->AddVector(observerConfirmed ? observerTarget : vec_zero);
+}
+
+void Player::FilterObserverCommand(usercmd_t& cmd)
+{
+    const int pressed = cmd.buttons & ~observerButtons;
+    observerButtons   = cmd.buttons;
+    // At pitch 90 and yaw 0, screen up is +X and screen right is -Y.
+    Vector direction(cmd.forwardmove, -cmd.rightmove, 0);
+    cmd.forwardmove = cmd.rightmove = cmd.upmove = 0;
+    cmd.buttons                                  = 0;
+    if (pressed & BUTTON_USE) {
+        StopObserver();
+        return;
+    }
+    if (observerConfirmed) {
+        return;
+    }
+
+    Vector start = observerCamera->origin;
+    if (pressed & BUTTON_ATTACKLEFT) {
+        trace_t hit = G_Trace(
+            start, vec_zero, vec_zero, Vector(start.x, start.y, -16384), this, MASK_SOLID, false, "observer target"
+        );
+        if (!hit.startsolid && hit.fraction < 1 && !(hit.surfaceFlags & SURF_SKY)) {
+            observerTarget    = hit.endpos;
+            observerConfirmed = true;
+        }
+        return;
+    }
+
+    if (direction.lengthSquared() > 0) {
+        direction.normalize();
+        int    elapsed = cmd.serverTime - client->ps.commandTime;
+        Vector end     = start + direction * (observerSpeed * 0.001f * (elapsed > 200 ? 200 : elapsed));
+        trace_t move =
+            G_Trace(start, Vector(-8, -8, -8), Vector(8, 8, 8), end, this, MASK_SOLID, false, "observer move");
+        if (!move.startsolid && !move.allsolid) {
+            observerCamera->setOrigin(move.endpos);
+        }
+    }
 }
 
 void Player::FreezeControls(Event *ev)

@@ -202,6 +202,16 @@ private:
 
     SafePtr<Camera> camera;
     SafePtr<Camera> actor_camera;
+
+    // Multiplayer overhead targeting. Status is latched until the script consumes it.
+    SafePtr<Camera> observerCamera;
+    Vector          observerTarget;
+    float           observerSpeed = 0;
+    float           observerDeadline = 0;
+    int             observerButtons = 0;
+    bool            observerConfirmed = false;
+    void            StopObserver();
+    void            FilterObserverCommand(usercmd_t& cmd);
     SimpleActorPtr  actor_to_watch;
 
     qboolean actor_camera_right;
@@ -979,6 +989,10 @@ public:
     void Dive(Event *ev);
     void EventSetTeam(Event *ev);
     void FreezeControls(Event *ev);
+    void StartObserverCamera(Event *ev);
+    void StopObserverCamera(Event *ev);
+    void GetObserverStatus(Event *ev);
+    void GetObserverTarget(Event *ev);
     void GetConnState(Event *ev);
     void GetDamageMultiplier(Event *ev);
     void GetKills(Event *ev);
