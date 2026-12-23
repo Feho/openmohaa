@@ -205,6 +205,9 @@ private:
 
     // Multiplayer overhead targeting. Status is latched until the script consumes it.
     SafePtr<Camera> observerCamera;
+    Vector          observerViewOrigin;
+    Vector          observerViewAngles;
+    float           observerViewStart = 0;
     Vector          observerTarget;
     float           observerSpeed = 0;
     float           observerDeadline = 0;

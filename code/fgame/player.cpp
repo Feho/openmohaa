@@ -6860,6 +6860,8 @@ void Player::GetPlayerView(Vector *pos, Vector *angle)
     }
 }
 
+static constexpr float observerTransitionTime = 0.5f;
+
 void Player::SetPlayerView(
     Camera *camera, Vector position, float cameraoffset, Vector ang, Vector vel, float camerablend[4], float camerafov
 )
@@ -6883,6 +6885,20 @@ void Player::SetPlayerView(
         if (camera->IsSubclassOfCamera()) {
             VectorCopy(camera->angles, client->ps.camera_angles);
             VectorCopy(camera->origin, client->ps.camera_origin);
+
+            // Ease the networked view into position while keeping the targeting plane fixed.
+            if (camera == observerCamera && level.time < observerViewStart + observerTransitionTime) {
+                const float t = (level.time - observerViewStart) / observerTransitionTime;
+                const float blend = t * t * (3.0f - 2.0f * t);
+                for (int i = 0; i < 3; ++i) {
+                    // Rise ahead of the horizontal movement to clear nearby cover.
+                    const float travel = i == 2 ? 1.0f - (1.0f - blend) * (1.0f - blend) : blend * blend;
+                    client->ps.camera_origin[i] =
+                        observerViewOrigin[i] + travel * (camera->origin[i] - observerViewOrigin[i]);
+                    client->ps.camera_angles[i] =
+                        observerViewAngles[i] + blend * AngleSubtract(camera->angles[i], observerViewAngles[i]);
+                }
+            }
 
             Vector vOfs = camera->GetPositionOffset();
             VectorCopy(vOfs, client->ps.camera_posofs);
@@ -13048,6 +13064,8 @@ void Player::StartObserverCamera(Event *ev)
         return;
     }
 
+    GetPlayerView(&observerViewOrigin, &observerViewAngles);
+    observerViewStart = level.time;
     observerConfirmed = false;
     observerButtons   = buttons | BUTTON_USE;
     observerDeadline  = level.time + duration;
@@ -13097,7 +13115,7 @@ void Player::FilterObserverCommand(usercmd_t& cmd)
         StopObserver();
         return;
     }
-    if (observerConfirmed) {
+    if (observerConfirmed || level.time < observerViewStart + observerTransitionTime) {
         return;
     }
 
