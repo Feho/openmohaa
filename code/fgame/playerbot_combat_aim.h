@@ -9,6 +9,9 @@ namespace BotLearn
         int  turnAt = 0, fireAt = 0;
         void Begin(int noticed, int delay);
 
+        // Hold the turn back until then, and the shot by as much
+        void NotBefore(int at);
+
         bool Ready(int now) const { return now >= fireAt; }
 
         static bool Recognized(int now, int lastSeen)
@@ -16,6 +19,10 @@ namespace BotLearn
             return lastSeen >= 0 && now >= lastSeen && now - lastSeen <= 350;
         }
     };
+
+    // Time to see that an enemy went down before turning to another one, in milliseconds.
+    // minDelay is the reaction time of the profile in seconds, random01 goes from 0 to 1.
+    int RefocusDelay(float minDelay, float concentration, float random01);
 
     // Keep the incumbent while a visible challenger is being recognized.
     // The game uses a SafePtr so a recycled entity slot cannot inherit this timer.

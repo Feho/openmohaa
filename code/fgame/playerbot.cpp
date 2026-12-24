@@ -2498,6 +2498,11 @@ void BotController::GotKill(const Event& ev)
     //  active so the bot stays in combat mode and continues scanning for enemies.
     //
     m_combat.search = {};
+    if (m_enemy.enemy && ev.NumArgs() && ev.GetEntity(1) == m_enemy.enemy) {
+        m_combat.refocusAt =
+            level.inttime
+            + BotLearn::RefocusDelay(m_profile.reactionMinDelay, m_style.concentration, BotRandom());
+    }
     m_enemy.enemy       = NULL;
     m_enemy.visible            = false;
     m_combat.challenger.target = nullptr;

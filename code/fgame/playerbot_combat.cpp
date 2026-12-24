@@ -353,6 +353,17 @@ BotMoveClearReason BotController::RefreshAttackState(void)
             m_combat.aimOffset = m_combat.aimOffsetTarget = vec_zero;
             m_combat.aimRaise = m_combat.aimRaiseTarget = 0;
             m_combat.motion.ResetPeeks();
+            if (now < m_combat.refocusAt) {
+                if (g_bot_debug_reaction->integer) {
+                    gi.Printf(
+                        "BOT %d refocus after a kill, turn in %d ms instead of %d\n",
+                        controlledEnt->entnum,
+                        Q_max(m_combat.refocusAt, m_combat.reaction.turnAt) - now,
+                        Q_max(0, m_combat.reaction.turnAt - now)
+                    );
+                }
+                m_combat.reaction.NotBefore(m_combat.refocusAt);
+            }
             if (g_bot_debug_reaction->integer) {
                 gi.Printf(
                     "BOT %d focus %d, reaction remaining %d ms stress %.2f\n",

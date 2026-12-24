@@ -37,6 +37,15 @@ static void Attention()
     CHECK(Reaction::Recognized(600, 400) && !Reaction::Recognized(800, 400));
     focus.Begin(800, 0);
     CHECK(focus.Ready(800) && focus.turnAt == 800);
+    // After a kill the turn waits, and the shot keeps its distance from it
+    focus.Begin(1000, 200);
+    focus.NotBefore(1400);
+    CHECK(focus.turnAt == 1400 && focus.fireAt == 1500);
+    focus.NotBefore(1200);
+    CHECK(focus.turnAt == 1400 && focus.fireAt == 1500);
+    CHECK(RefocusDelay(.1f, 1, 0) == 250 && RefocusDelay(.2f, .5f, 1) == 530);
+    CHECK(RefocusDelay(2, 0, 1) <= 650 && RefocusDelay(.5f, .5f, 0) > RefocusDelay(.1f, .5f, 0));
+    focus.Begin(800, 0);
     int                 left = 1, right = 2, draws = 0;
     PendingFocus<int *> pending;
     auto                sample = [&]()

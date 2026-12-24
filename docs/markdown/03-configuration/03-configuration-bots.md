@@ -74,6 +74,8 @@ The default is `1`. The server uses this integer and the bot's name at first spa
 
 During play a competing threat or unexpected sighting can delay a reaction. Injury also raises stress. Stressed bots track with more delay and may relocate after losing sight. Stress fades over about eight seconds from its maximum and clears on respawn.
 
+After killing the enemy it was fighting, a bot keeps its view in place for about 0.25 to 0.65 seconds before it turns to another one, and its next shot waits as long. Profiles with a longer `reactionMinDelay` and less focused bots take longer. With `g_bot_debug_reaction 1`, the server console logs this wait.
+
 ### `g_bot_attack_burst_min_time`
 
 - **Default**: 0.1

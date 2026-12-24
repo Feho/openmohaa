@@ -369,6 +369,7 @@ struct BotCombatState {
     BotLearn::Aim                             aim;
     BotLearn::PendingFocus<SafePtr<Sentient>> challenger;
     int                                       spotSince = 0, nextScan = 0;
+    int                                       refocusAt = 0; // After a kill, no turn to another enemy before this
     uint32_t                                  aimSeed              = 1;
     int    lastWeaponSwitchTime = 0;        // When last weapon switch was attempted
     Vector aimOffset            = vec_zero; // Current aim offset from target center
