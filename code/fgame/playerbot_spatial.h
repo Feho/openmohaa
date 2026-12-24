@@ -30,5 +30,11 @@ namespace BotSpatial
 
     // Solid geometry only. Enemy visibility still requires perception checks.
     trace_t Sight(const Vector& from, const Vector& to, const Entity *pass, const char *reason);
-    bool    CanReach(IPather& pather, const Vector& from, const Vector& to, const PathSearchParameter& parameters);
+    bool    CanReach(
+           IPather&                   pather,
+           const Vector&              from,
+           const Vector&              to,
+           const PathSearchParameter& parameters,
+           float                     *length = nullptr
+       );
 } // namespace BotSpatial

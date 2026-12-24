@@ -243,13 +243,18 @@ Every five seconds at most, a free bot can choose a recorded track, a tactical p
 | --- | --- | --- |
 | `g_bot_patrol_take_chance` | 0.5 | Probability of trying a nearby human track. Set to 0 to disable automatic playback. |
 | `g_bot_patrol_tactical_chance` | 0.2 | Probability of seeking a tactical position such as a script's `bot_addtacticalpoint`. Limited to the share left after tracks. |
-| `g_bot_patrol_take_distance` | 768 | Maximum distance to the start in world units. |
+| `g_bot_patrol_take_distance` | 768 | Maximum distance to the entry point in world units. |
 | `g_bot_patrol_take_resume` | 1 | Allow rejoining after combat or grenade avoidance within 20 seconds and 512 units, with at least three seconds left to play. |
+| `g_bot_patrol_take_chain` | 0.75 | Probability of looking for another track within 384 units as soon as one is completed. Set to 0 to return to an ordinary patrol choice each time. |
 | `g_bot_take_mark_margin` | 1500 | Milliseconds excluded on each side of a shot or hit when building patrol tracks. Set to 0 to keep all samples. |
 
 At the defaults, ordinary navigation gets 30% of choices. If no track is usable, the split becomes 40% tactical and 60% ordinary. Missing tactical positions fall back to ordinary navigation. These are probabilities per decision, not time shares.
 
 Bots use automatic human recordings from the current map and their own team. Each track is reserved during playback and any pending rejoin. A completed track rests for 60 seconds. Three consecutive playback failures retire it until the next map load.
+
+A bot can enter a track at its start or about every second along it, as long as at least five seconds and 256 units of travel remain. It favors entries that are near, ahead of it and close to its own direction, speed and stance. When it already moves the way the recording does, it joins without stopping and its view turns to the recorded one within 0.7 seconds. Otherwise it stops to align first. The bot avoids its last three recordings unless nothing else is available, and never chains into them. In team modes it also skips a track that would cross a teammate's at about the same time. Chaining gives way to combat, sounds under investigation, grenades, scripts and team tasks.
+
+`botseq patrol` counts how often each track was chained and entered midway. With `g_bot_debug_state 1`, the server console logs each chain with its entry time, distance and turn, then whether the bot entered from its run or from a stop.
 
 Half the time the bot commits to the track, ignoring sounds and unseen damage. Otherwise it can break off to investigate a nearby threat or react to damage. Both modes yield to a visible enemy or nearby grenade. The original choice survives a rejoin. Explicit `botseq play` keeps its own playback rules.
 

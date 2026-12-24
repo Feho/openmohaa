@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <string_view>
 
 namespace BotPatrol
 {
@@ -25,10 +24,5 @@ namespace BotPatrol
             return roll * (1.f - take) < tactical * take ? Choice::Tactical : Choice::Autonomous;
         }
         return roll < take + tactical ? Choice::Tactical : Choice::Autonomous;
-    }
-
-    inline bool Eligible(std::string_view recorded, std::string_view team, float distanceSquared, float radius)
-    {
-        return recorded == team && radius > 0 && distanceSquared <= radius * radius;
     }
 } // namespace BotPatrol

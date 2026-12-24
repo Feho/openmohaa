@@ -247,7 +247,9 @@ void RecastPather::FindPathAway(
     }
 }
 
-bool RecastPather::TestPath(const Vector& start, const Vector& end, const PathSearchParameter& parameters)
+bool RecastPather::TestPath(
+    const Vector& start, const Vector& end, const PathSearchParameter& parameters, float *length
+)
 {
     Vector               recastStart, recastEnd;
     const dtQueryFilter *filter = navigationMap.GetQueryFilter();
@@ -273,7 +275,33 @@ bool RecastPather::TestPath(const Vector& start, const Vector& end, const PathSe
     );
 
     // Detour also reports success for partial paths to disconnected surfaces.
-    return dtStatusSucceed(status) && nPolys > 0 && polys[nPolys - 1] == nearestEndRef;
+    if (!dtStatusSucceed(status) || nPolys <= 0 || polys[nPolys - 1] != nearestEndRef) {
+        return false;
+    }
+
+    if (length) {
+        // With more corners than this, the length is that of the first ones
+        static constexpr int MAX_CORNERS = 64;
+        float                corners[MAX_CORNERS * 3];
+        int                  numCorners = 0;
+
+        if (dtStatusSucceed(query->findStraightPath(
+                nearestStartPt, nearestEndPt, polys, nPolys, corners, nullptr, nullptr, &numCorners, MAX_CORNERS
+            ))
+            && numCorners > 0) {
+            Vector previous = start;
+
+            *length = 0;
+            for (int i = 0; i < numCorners; i++) {
+                Vector corner;
+                ConvertRecastToGameCoord(&corners[i * 3], corner);
+                *length += (corner - previous).lengthXY();
+                previous = corner;
+            }
+        }
+    }
+
+    return true;
 }
 
 static bool overOffmeshConnection(

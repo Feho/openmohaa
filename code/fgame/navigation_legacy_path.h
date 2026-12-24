@@ -44,7 +44,9 @@ public:
         float                      radius,
         const PathSearchParameter& parameters
     ) override;
-    virtual bool TestPath(const Vector& start, const Vector& end, const PathSearchParameter& parameters) override;
+    virtual bool TestPath(
+        const Vector& start, const Vector& end, const PathSearchParameter& parameters, float *length = nullptr
+    ) override;
 
     virtual void UpdatePos(const Vector& origin) override;
     virtual void Clear() override;

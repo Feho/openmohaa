@@ -1265,7 +1265,7 @@ CanMoveTo
 Returns true if the bot has done moving
 ====================
 */
-bool BotMovement::CanMoveTo(Vector vPos)
+bool BotMovement::CanMoveTo(Vector vPos, float maxLength)
 {
     if (!controlledEntity) {
         return false;
@@ -1281,7 +1281,13 @@ bool BotMovement::CanMoveTo(Vector vPos)
     PathSearchParameter parameters;
     parameters.fallHeight = maxFallHeight;
     parameters.entity     = controlledEntity;
-    return BotSpatial::CanReach(*m_pPath, controlledEntity->origin, vPos, parameters);
+
+    if (maxLength <= 0) {
+        return BotSpatial::CanReach(*m_pPath, controlledEntity->origin, vPos, parameters);
+    }
+
+    float length = (vPos - controlledEntity->origin).lengthXY();
+    return BotSpatial::CanReach(*m_pPath, controlledEntity->origin, vPos, parameters, &length) && length <= maxLength;
 }
 
 /*

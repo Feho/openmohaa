@@ -14,11 +14,6 @@ using namespace BotLearn;
 static void CheckPatrol()
 {
     using namespace BotPatrol;
-    CHECK(Eligible("axis", "axis", 768.f * 768.f, 768));
-    CHECK(!Eligible("axis", "allies", 0, 768));
-    CHECK(!Eligible("allies", "axis", 0, 768));
-    CHECK(!Eligible("ffa", "allies", 0, 768));
-    CHECK(!Eligible("allies", "allies", 769.f * 769.f, 768));
 
     for (bool reachable : {false, true}) {
         int attempts = 0, takes = 0, points = 0, autonomous = 0;

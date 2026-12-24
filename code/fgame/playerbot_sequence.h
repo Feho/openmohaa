@@ -128,14 +128,16 @@ class BotSequencePlayback
 {
 public:
     // startIndex: sample to begin at, for a bot that rejoins a take it had to leave
+    // flow: begin without stopping at the start point, when the bot already moves the way the recording does
     void Start(
         std::shared_ptr<const BotSequence> sequence,
         bool                               live,
         const BotSequenceCaller&           caller,
         Player                            *bot,
-        size_t                             startIndex = 0
+        size_t                             startIndex = 0,
+        bool                               flow       = false
     );
-    float GetCursor() const; // Position in the recording, in milliseconds
+    float GetCursor() const; // Position in the recording, in milliseconds. The start position until it plays.
     void  Stop();
 
     /**
@@ -154,6 +156,7 @@ private:
     BotSequenceResult AdvanceApproach(Player *bot, bool moving, BotSequenceFrame& frame, const char *& reason);
     BotSequenceResult AdvanceAlign(Player *bot, BotSequenceFrame& frame, const char *& reason);
     BotSequenceResult AdvancePlay(Player *bot, BotSequenceFrame& frame, const char *& reason);
+    bool              CanFlowIn(Player *bot) const;
     void              BeginAlign(Player *bot);
     void              BeginPlay(Player *bot);
     void              Measure(Player *bot, const Vector& error, int dt);
@@ -165,11 +168,14 @@ private:
 
 private:
     const BotSequenceSample& StartSample() const;
+    Vector                   ViewOffset(int time) const; // What is left of the flow entry's view offset
 
     struct State {
         BotSequencePhase phase      = BotSequencePhase::Inactive;
         int              phaseStart = 0; // level.inttime
+        int              startTime  = 0; // When the walk to the start point began
         size_t           startIndex = 0; // Sample the playback begins at
+        bool             flow       = false;
         // Approach
         int   approachTimeout = 0;
         int   nextPathTime    = 0;
@@ -179,6 +185,8 @@ private:
         Vector alignAngles = vec_zero;
         int    alignTime   = 0;
         // Play
+        Vector blendOffset    = vec_zero; // From the recorded view to the bot's view, on a flow entry
+        int    blendTime      = 0;
         float  cursor         = 0.0f; // Position in the recording, in milliseconds
         BotRecording::ActionCursor actions;
         size_t sampleIndex    = 0;

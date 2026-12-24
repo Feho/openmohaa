@@ -44,9 +44,15 @@ namespace BotSpatial
         return Trace(from, vec_zero, vec_zero, to, pass, MASK_SOLID, qfalse, reason);
     }
 
-    bool CanReach(IPather& pather, const Vector& from, const Vector& to, const PathSearchParameter& parameters)
+    bool CanReach(
+        IPather&                   pather,
+        const Vector&              from,
+        const Vector&              to,
+        const PathSearchParameter& parameters,
+        float                     *length
+    )
     {
         budget.RecordPath(level.framenum);
-        return pather.TestPath(from, to, parameters);
+        return pather.TestPath(from, to, parameters, length);
     }
 } // namespace BotSpatial

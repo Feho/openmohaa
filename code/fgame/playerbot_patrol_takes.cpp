@@ -2,7 +2,6 @@
 
 #include "playerbot_patrol_takes.h"
 #include "playerbot.h"
-#include "playerbot_patrol.h"
 #include "gamecvars.h"
 
 #include <algorithm>
@@ -68,29 +67,56 @@ void BotPatrolTakes::Add(const std::shared_ptr<const BotSequence>& file)
             Entry entry;
             entry.source = file->name;
             entry.take   = piece;
-            entry.start  = piece->samples.front().origin;
+            entry.points = BotPatrol::BuildEntries(piece->samples);
+            // The jump of the sample a playback begins at is not played
+            std::erase_if(
+                entry.points,
+                [&](const BotPatrol::EntryPoint& point)
+                { return point.sample > 0 && piece->samples[point.sample].jump; }
+            );
             m_entries.push_back(std::move(entry));
         }
     }
 }
 
-void BotPatrolTakes::FindCandidates(const Vector& from, const char *team, float maxDist, std::vector<int>& candidates)
+void BotPatrolTakes::ScoreEntries(
+    const BotPatrol::EntryPose&       bot,
+    const char                       *team,
+    float                             maxDist,
+    const BotRecentTakes&             recent,
+    bool                              allowRecent,
+    std::vector<BotPatrolTakeChoice>& choices,
+    std::vector<float>&               costs
+)
 {
-    candidates.clear();
     Refresh();
 
     for (size_t i = 0; i < m_entries.size(); i++) {
         const Entry& entry = m_entries[i];
 
-        if (entry.dropped || entry.occupantEntNum >= 0 || level.inttime < entry.restUntil) {
+        if (entry.dropped || entry.occupantEntNum >= 0 || level.inttime < entry.restUntil || entry.take->team != team) {
             continue;
         }
 
-        if (!BotPatrol::Eligible(entry.take->team.c_str(), team, (entry.start - from).lengthSquared(), maxDist)) {
+        if (!allowRecent && std::find(recent.begin(), recent.end(), entry.source) != recent.end()) {
             continue;
         }
 
-        candidates.push_back((int)i);
+        BotPatrolTakeChoice choice;
+        float               best = std::numeric_limits<float>::infinity();
+        for (const BotPatrol::EntryPoint& point : entry.points) {
+            const float cost = BotPatrol::EntryCost(bot, point, maxDist);
+            if (cost < best) {
+                best         = cost;
+                choice.entry = point;
+            }
+        }
+
+        if (std::isfinite(best)) {
+            choice.index = (int)i;
+            choices.push_back(choice);
+            costs.push_back(best);
+        }
     }
 }
 
@@ -103,11 +129,21 @@ std::shared_ptr<const BotSequence> BotPatrolTakes::GetTake(int index) const
     return m_entries[index].take;
 }
 
-void BotPatrolTakes::Claim(int index, int entnum)
+const str& BotPatrolTakes::GetSource(int index) const
 {
-    if (index >= 0 && index < (int)m_entries.size()) {
-        m_entries[index].occupantEntNum = entnum;
+    return m_entries[index].source;
+}
+
+void BotPatrolTakes::Claim(const BotPatrolTakeChoice& choice, int entnum, bool chained)
+{
+    if (choice.index < 0 || choice.index >= (int)m_entries.size()) {
+        return;
     }
+
+    Entry& entry         = m_entries[choice.index];
+    entry.occupantEntNum = entnum;
+    entry.timesChained += chained;
+    entry.timesMidway += choice.entry.sample > 0;
 }
 
 void BotPatrolTakes::Release(int entnum, BotPatrolTakeOutcome outcome)
@@ -186,14 +222,16 @@ void BotPatrolTakes::PrintStatus(const BotSequenceCaller& caller)
         }
 
         caller.Print(
-            "  %s (%s): %s, completed %d, failed %d, interrupted %d, resumed %d",
+            "  %s (%s): %s, completed %d, failed %d, interrupted %d, resumed %d, chained %d, entered midway %d",
             entry.take->name.c_str(),
             entry.take->team.c_str(),
             state.c_str(),
             entry.timesCompleted,
             entry.timesFailed,
             entry.timesInterrupted,
-            entry.timesResumed
+            entry.timesResumed,
+            entry.timesChained,
+            entry.timesMidway
         );
     }
 }

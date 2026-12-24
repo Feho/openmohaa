@@ -65,6 +65,14 @@ void BotController::ClearOverwatchAnchor(const char *reason, bool startCooldown)
     m_overwatch.spotIndex        = -1;
 }
 
+// Whether nothing more important keeps the bot from starting a patrol activity
+bool BotController::CanChoosePatrol() const
+{
+    return m_combat.attackTime <= level.inttime && m_curious.time <= level.inttime
+        && m_grenade.avoidTime <= level.inttime && !m_grenade.grenade && !IsScriptControlled()
+        && !m_scriptControl.reloadRequested && !level.intermissiontime;
+}
+
 void BotController::RefreshPatrolState(void)
 {
     if (m_overwatch.dwellUntil) {
@@ -78,11 +86,7 @@ void BotController::RefreshPatrolState(void)
         return;
     }
 
-    if (m_combat.attackTime > level.inttime || m_curious.time > level.inttime || m_grenade.avoidTime > level.inttime) {
-        return;
-    }
-
-    if (IsScriptControlled() || m_scriptControl.reloadRequested || m_grenade.grenade || level.intermissiontime) {
+    if (!CanChoosePatrol()) {
         return;
     }
     if (TryResumePatrolTake() || m_patrolTake.resumePending) {

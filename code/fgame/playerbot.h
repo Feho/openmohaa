@@ -188,7 +188,7 @@ public:
     );
     bool MoveToBestAttractivePoint(int iMinPriority = 0);
 
-    bool   CanMoveTo(Vector vPos);
+    bool   CanMoveTo(Vector vPos, float maxLength = 0); // maxLength 0: any length
     bool   MoveDone() const;
     bool   ReachedMoveGoal() const;
     bool   CompletedMove() const;
@@ -653,14 +653,18 @@ struct BotPatrolTakeState {
     //  The take being played, and where it was left when a fight interrupted it. It stays claimed until the
     //  bot rejoins it or gives up.
     std::shared_ptr<const BotSequence> take;
+    BotRecentTakes                     recent;
     bool                               resumePending = false;
     float                              resumeCursor  = 0.0f; // Milliseconds into the take
     int                                resumeUntil   = 0;
     int                                nextResumeTry = 0;
 
+    // A respawn does not make the bot forget what it just played
     void reset()
     {
-        *this = BotPatrolTakeState();
+        BotRecentTakes kept = std::move(recent);
+        *this               = BotPatrolTakeState();
+        recent              = std::move(kept);
     }
 };
 
@@ -1033,7 +1037,10 @@ private:
     void        CheckSequenceInterruption(void);
     BotTacticalIntent AdvanceSequenceAndBuildIntent(void);
     void        EndSequence(BotSequenceResult result, const char *reason, bool interrupted = false);
-    bool        TryStartPatrolTake();
+    bool        CanChoosePatrol() const;
+    bool        TryStartPatrolTake(bool chained = false);
+    bool        TryChainPatrolTake();
+    bool        MeetsAllyTake(const BotSequence& take, const BotPatrol::EntryPoint& entry) const;
     void        InterruptPatrolTake(const char *reason);
     bool        TryResumePatrolTake();
     void        AbandonPatrolTakeResume(const char *reason);
@@ -1110,7 +1117,8 @@ public:
         bool                               live,
         const BotSequenceCaller&           caller,
         str&                               error,
-        size_t                             startIndex = 0
+        size_t                             startIndex = 0,
+        bool                               flow       = false
     );
     void StopSequence(const char *reason);
     bool IsPlayingSequence(void) const;

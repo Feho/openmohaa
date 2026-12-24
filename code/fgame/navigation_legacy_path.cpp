@@ -64,7 +64,9 @@ void LegacyPather::FindPathAway(
     );
 }
 
-bool LegacyPather::TestPath(const Vector& start, const Vector& end, const PathSearchParameter& parameters)
+bool LegacyPather::TestPath(
+    const Vector& start, const Vector& end, const PathSearchParameter& parameters, float *length
+)
 {
     return PathSearch::FindPath(start, end, parameters.entity, 0, NULL, 0, parameters.fallHeight) != 0;
 }

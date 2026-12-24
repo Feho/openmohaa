@@ -528,6 +528,14 @@ Run `just playtest` from the repository root and connect with `connect 127.0.0.1
 
 Check the startup output for a valid model and collection status. Mode 1 collects human play and saves automatic patrol recordings. Spectating alone adds no movement samples. After disconnecting, enter `botlearn save`, `botlearn validate`, `botlearn stats` and `quit` at the server console. The next launch reuses `.playtest/main/bots/learning/`. A fresh checkout starts empty. Keep the entire private directory backed up before cleaning ignored files. Each launch replaces `.playtest/server.log`, which can contain client information and console input.
 
+### Chained patrol tracks
+
+A completed patrol track can lead straight into another one. `playerbot_take_selection.h` lists entry points along each track and scores them by distance, turn, arrival direction, speed and stance. The choice is weighted at random among the best entries, one per track. A bot that already moves along the recorded direction joins within 40 units without stopping, or 24 when it has passed the entry point, after a hull trace.
+
+In team modes a bot skips a track that would cross a teammate's running track at about the same time. A chain also needs a walk of at most 480 units along the navigation mesh, since a nearby entry can be a long way around a wall.
+
+The `bot_take_selection` fixture covers entry points, scoring, ranking and crossings. In six 75-second TDM matches with 8 bots on `dm/mohdm4` and 127 usable tracks, 62 chains reached their entry in 0.5 s (median) and 2.2 s at most. 29 of them joined without stopping, and no playback was blocked. With 32 bots, four matches with chaining had 8 blocked playbacks and four without had none, so crowded maps still need work. The mean game time per frame did not rise. How it looks to a player is not verified yet.
+
 ### Implementation and verification workflow
 
 1. Read the current controller guidance and run `just --list`. Keep movement side effects within the existing allowlist. Refresh CMake with `just reconfigure` after adding or removing translation units. Use `just bots` for guarded builds and `just check-bots` for guarded builds, CTest and whitespace checks.

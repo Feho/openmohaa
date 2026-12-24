@@ -321,6 +321,7 @@ cvar_t *g_bot_patrol_take_chance;
 cvar_t *g_bot_patrol_tactical_chance;
 cvar_t *g_bot_patrol_take_distance;
 cvar_t *g_bot_patrol_take_resume;
+cvar_t *g_bot_patrol_take_chain;
 cvar_t *g_bot_take_mark_margin;
 cvar_t *g_bot_autorecord;
 cvar_t *g_bot_autorecord_max;
@@ -775,6 +776,7 @@ void CVAR_Init(void)
     g_bot_patrol_tactical_chance = gi.Cvar_Get("g_bot_patrol_tactical_chance", "0.2", 0);
     g_bot_patrol_take_distance   = gi.Cvar_Get("g_bot_patrol_take_distance", "768", 0);
     g_bot_patrol_take_resume     = gi.Cvar_Get("g_bot_patrol_take_resume", "1", 0);
+    g_bot_patrol_take_chain      = gi.Cvar_Get("g_bot_patrol_take_chain", "0.75", 0);
     g_bot_take_mark_margin       = gi.Cvar_Get("g_bot_take_mark_margin", "1500", 0);
     // 1: the human players are recorded in takes of 25 s on their own (rec_NNN), without their names.
     // 2 includes diagnostic bot takes. 3 observes humans in memory only. 0 disables automatic capture.

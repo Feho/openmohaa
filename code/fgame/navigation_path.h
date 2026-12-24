@@ -94,9 +94,12 @@ public:
      * @param start Start of the path.
      * @param end End of the path
      * @param parameters
+     * @param length If set, receives the length of the path. Left as is when it is not known.
      * @return true if the path exists
      */
-    virtual bool TestPath(const Vector& start, const Vector& end, const PathSearchParameter& parameters) = 0;
+    virtual bool TestPath(
+        const Vector& start, const Vector& end, const PathSearchParameter& parameters, float *length = nullptr
+    ) = 0;
 
     /**
      * @brief Update path movement

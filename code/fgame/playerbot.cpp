@@ -567,7 +567,8 @@ bool BotController::PlaySequence(
     bool                               live,
     const BotSequenceCaller&           caller,
     str&                               error,
-    size_t                             startIndex
+    size_t                             startIndex,
+    bool                               flow
 )
 {
     if (!sequence || startIndex >= sequence->samples.size()) {
@@ -599,7 +600,7 @@ bool BotController::PlaySequence(
     m_clearSequencePath = false;
 
     m_travel.Interrupt();
-    m_sequence.Start(std::move(sequence), live, caller, controlledEnt, startIndex);
+    m_sequence.Start(std::move(sequence), live, caller, controlledEnt, startIndex, flow);
     caller.Print(
         "%s plays '%s'%s: walking to the start point, %.0f units away",
         controlledEnt->client->pers.netname,
@@ -705,38 +706,119 @@ void BotController::RestoreStance(void)
     }
 }
 
-bool BotController::TryStartPatrolTake()
+// Whether playing this take from there would run into a teammate that plays another one
+bool BotController::MeetsAllyTake(const BotSequence& take, const BotPatrol::EntryPoint& entry) const
+{
+    if (g_gametype->integer < GT_TEAM) {
+        return false;
+    }
+
+    const float delay = (Vector(entry.x, entry.y, entry.z) - controlledEnt->origin).length() * 1000.0f / BotPatrol::MEET_APPROACH;
+    const BotPatrol::TrackPositions track       = BotPatrol::TrackFrom(take.samples, entry.time);
+    const Container<BotController *>& controllers = botManager.getControllerManager().getControllers();
+
+    for (int i = 1; i <= controllers.NumObjects(); i++) {
+        const BotController *other = controllers.ObjectAt(i);
+        if (other == this || !other->controlledEnt || other->controlledEnt->GetTeam() != controlledEnt->GetTeam()
+            || !other->m_sequence.IsActive()) {
+            continue;
+        }
+        if (BotPatrol::TracksMeet(
+                track,
+                delay,
+                BotPatrol::TrackFrom(other->m_sequence.GetSequence()->samples, other->m_sequence.GetCursor())
+            )) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool BotController::TryStartPatrolTake(bool chained)
 {
     static constexpr int BOT_PATROL_TAKE_PATH_TESTS = 3;
-    BotPatrolTakes&  takes = botManager.GetPatrolTakes();
-    std::vector<int> candidates;
+    // Farther than this, the walk between two takes would show more than the takes
+    static constexpr float BOT_PATROL_TAKE_CHAIN_DISTANCE = 384.0f;
 
-    takes.FindCandidates(controlledEnt->origin, PatrolTeam(controlledEnt), g_bot_patrol_take_distance->value, candidates);
+    BotPatrolTakes& takes    = botManager.GetPatrolTakes();
+    const Vector&   origin   = controlledEnt->origin;
+    const Vector&   velocity = controlledEnt->velocity;
 
-    for (int test = 0; test < BOT_PATROL_TAKE_PATH_TESTS && !candidates.empty(); test++) {
-        const size_t pick  = BotRandomInt((int)candidates.size());
-        const int    index = candidates[pick];
+    BotPatrol::EntryPose pose;
+    pose.x        = origin.x;
+    pose.y        = origin.y;
+    pose.z        = origin.z;
+    pose.moveYaw  = BotPatrol::YawOf(velocity.x, velocity.y);
+    pose.viewYaw  = controlledEnt->GetViewAngles()[YAW];
+    pose.speed    = velocity.lengthXY();
+    pose.crouched = controlledEnt->maxs.z <= CROUCH_RUN_MAXS_Z;
 
-        candidates.erase(candidates.begin() + pick);
+    float maxDist = g_bot_patrol_take_distance->value;
+    if (chained) {
+        maxDist = Q_min(maxDist, BOT_PATROL_TAKE_CHAIN_DISTANCE);
+    }
 
-        std::shared_ptr<const BotSequence> take = takes.GetTake(index);
-        if (!movement.CanMoveTo(take->samples.front().origin)) {
+    for (const BotPatrolTakeChoice& choice : takes.FindChoices(
+             pose,
+             PatrolTeam(controlledEnt),
+             maxDist,
+             m_patrolTake.recent,
+             !chained,
+             BOT_PATROL_TAKE_PATH_TESTS,
+             [this]() { return BotRandom(); }
+         )) {
+        std::shared_ptr<const BotSequence> take = takes.GetTake(choice.index);
+        if (MeetsAllyTake(*take, choice.entry)) {
+            continue;
+        }
+        // An entry close by may still be a long way around, on the other side of a wall or on another floor
+        if (!movement.CanMoveTo(take->samples[choice.entry.sample].origin, chained ? maxDist * 1.25f : 0)) {
             continue;
         }
 
         str error;
-        if (!PlaySequence(std::move(take), true, BotSequenceCaller::Quiet(), error)) {
+        if (!PlaySequence(take, true, BotSequenceCaller::Quiet(), error, choice.entry.sample, true)) {
             return false;
         }
 
+        if (chained && g_bot_debug_state->integer) {
+            const float dx = choice.entry.x - pose.x;
+            const float dy = choice.entry.y - pose.y;
+            gi.Printf(
+                "BOT %s: Chains '%s' at %.1f s, %.0f units away, turn %.0f\n",
+                controlledEnt->client->pers.netname,
+                take->name.c_str(),
+                choice.entry.time / 1000.0f,
+                hypotf(dx, dy),
+                BotPatrol::YawBetween(pose.moveYaw, choice.entry.moveYaw)
+            );
+        }
+
         m_patrolTake.committed = BotRandomOneIn(2);
-        takes.Claim(index, controlledEnt->entnum);
+        takes.Claim(choice, controlledEnt->entnum, chained);
         m_patrolTake.playing = true;
-        m_patrolTake.take    = takes.GetTake(index);
+        m_patrolTake.take    = std::move(take);
+        std::rotate(m_patrolTake.recent.begin(), m_patrolTake.recent.end() - 1, m_patrolTake.recent.end());
+        m_patrolTake.recent.front() = takes.GetSource(choice.index);
         return true;
     }
 
     return false;
+}
+
+// Added in OPM
+//  Go from a completed patrol take straight into another one, unless something else needs the bot
+bool BotController::TryChainPatrolTake()
+{
+    // Starting a take forgets an enemy that is about to be noticed
+    if (g_bot_patrol_take_chance->value <= 0 || BotRandom() >= g_bot_patrol_take_chain->value || !CanChoosePatrol()
+        || m_combat.spotAwarenessEnemy) {
+        return false;
+    }
+
+    // Team tasks are not followed during a take, so look for one before starting another
+    RefreshTeam();
+    return m_team.goal.task == BotTeam::Task::None && m_team.support.ally < 0 && TryStartPatrolTake(true);
 }
 
 // Added in OPM
@@ -825,7 +907,7 @@ bool BotController::TryResumePatrolTake()
     str                                error;
 
     m_patrolTake.resumePending = false;
-    if (!PlaySequence(take, true, BotSequenceCaller::Quiet(), error, *nearest)) {
+    if (!PlaySequence(take, true, BotSequenceCaller::Quiet(), error, *nearest, true)) {
         m_patrolTake.resumePending = true;
         AbandonPatrolTakeResume(error.c_str());
         return false;
@@ -850,8 +932,16 @@ BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
     BotTacticalIntent intent;
     intent.reset();
 
-    const char             *reason = "";
-    const BotSequenceResult result = m_sequence.Advance(controlledEnt, movement.IsMoving(), intent.sequence, reason);
+    const char       *reason = "";
+    BotSequenceResult result = m_sequence.Advance(controlledEnt, movement.IsMoving(), intent.sequence, reason);
+
+    if (result == BotSequenceResult::Completed && m_patrolTake.playing) {
+        EndSequence(result, reason);
+        if (TryChainPatrolTake()) {
+            // Fill this frame too, so that the bot does not pause between the takes
+            result = m_sequence.Advance(controlledEnt, movement.IsMoving(), intent.sequence, reason);
+        }
+    }
 
     if (result != BotSequenceResult::Running) {
         EndSequence(result, reason);

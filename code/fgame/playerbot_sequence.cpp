@@ -72,6 +72,17 @@ static constexpr int   BOT_SEQ_ALIGN_TIMEOUT_MS    = 2500;
 static constexpr float BOT_SEQ_ALIGN_DIST          = 10.0f;
 static constexpr float BOT_SEQ_ALIGN_MAX_DIST      = 32.0f;
 
+// Flow entry: begin within this distance without stopping. From farther the recording would wait for the bot.
+static constexpr float BOT_SEQ_FLOW_DIST = 40.0f;
+// A bot already past the start point slows down for the recording to catch up, so allow less
+static constexpr float BOT_SEQ_FLOW_PAST_DIST    = 24.0f;
+static constexpr float BOT_SEQ_FLOW_MIN_SPEED    = 60.0f;
+static constexpr float BOT_SEQ_FLOW_MIN_COS      = 0.5f;
+static constexpr float BOT_SEQ_FLOW_LOOKAHEAD_MS = 300.0f;
+
+// Time to holster the previous weapon and raise the grenade
+static constexpr float BOT_SEQ_GRENADE_RAISE_MS = 1200.0f;
+
 // Play: the recording is followed at full rate up to the first distance, and waits for the bot at the second
 static constexpr float BOT_SEQ_LAG_FREE = 3.0f;
 static constexpr float BOT_SEQ_LAG_STOP = 40.0f;
@@ -369,7 +380,8 @@ void BotSequencePlayback::Start(
     bool                               live,
     const BotSequenceCaller&           caller,
     Player                            *bot,
-    size_t                             startIndex
+    size_t                             startIndex,
+    bool                               flow
 )
 {
     startIndex            = Q_min(startIndex, sequence->samples.size() - 1);
@@ -382,9 +394,11 @@ void BotSequencePlayback::Start(
 
     m_state               = State();
     m_state.startIndex    = startIndex;
+    m_state.flow          = flow;
     m_state.actions.next  = startIndex;
     m_state.phase         = BotSequencePhase::Approach;
     m_state.phaseStart    = level.inttime;
+    m_state.startTime     = level.inttime;
     m_state.bestStartDist = startDist;
     m_state.approachTimeout =
         level.inttime
@@ -398,7 +412,7 @@ const BotSequenceSample& BotSequencePlayback::StartSample() const
 
 float BotSequencePlayback::GetCursor() const
 {
-    return m_state.cursor;
+    return Q_max(m_state.cursor, m_sequence ? (float)StartSample().time : 0.0f);
 }
 
 void BotSequencePlayback::Stop()
@@ -464,7 +478,7 @@ BotSequenceResult BotSequencePlayback::Advance(Player *bot, bool moving, BotSequ
 
     // Allow time to holster the previous weapon and raise the grenade.
     if (m_state.phase == BotSequencePhase::Align || m_state.phase == BotSequencePhase::Play) {
-        const float until = Q_max(m_state.cursor, float(StartSample().time)) + 1200;
+        const float until = Q_max(m_state.cursor, float(StartSample().time)) + BOT_SEQ_GRENADE_RAISE_MS;
         for (size_t i = m_state.actions.next; i < m_sequence->samples.size(); ++i) {
             const auto& sample = m_sequence->samples[i];
             if (sample.time > until) {
@@ -491,6 +505,16 @@ BotSequenceResult BotSequencePlayback::Advance(Player *bot, bool moving, BotSequ
     }
 }
 
+// Time for the view to turn by these angles
+static int GetAlignTime(const Vector& turn)
+{
+    return Q_clamp_int(
+        Q_max(fabs(turn[YAW]), fabs(turn[PITCH])) * BOT_SEQ_ALIGN_MS_PER_DEGREE,
+        BOT_SEQ_ALIGN_MIN_MS,
+        BOT_SEQ_ALIGN_MAX_MS
+    );
+}
+
 BotSequenceResult
 BotSequencePlayback::AdvanceApproach(Player *bot, bool moving, BotSequenceFrame& frame, const char *& reason)
 {
@@ -500,6 +524,18 @@ BotSequencePlayback::AdvanceApproach(Player *bot, bool moving, BotSequenceFrame&
     const bool   sameHeight = fabs(delta.z) <= BOT_SEQ_START_HEIGHT;
     // The path of the previous activity may still be there until the first request
     const bool travelling = moving && m_state.nextPathTime;
+
+    if (m_state.flow && sameHeight && CanFlowIn(bot)) {
+        const Vector view = bot->GetViewAngles();
+
+        BeginPlay(bot);
+        for (int axis : {PITCH, YAW}) {
+            const float recorded      = axis == PITCH ? StartSample().pitch : StartSample().yaw;
+            m_state.blendOffset[axis] = AngleSubtract(view[axis], recorded);
+        }
+        m_state.blendTime = GetAlignTime(m_state.blendOffset);
+        return AdvancePlay(bot, frame, reason);
+    }
 
     if (sameHeight && (dist <= BOT_SEQ_START_DIST || (!travelling && dist <= BOT_SEQ_START_NEAR_DIST))
         && !bot->GetLadder()) {
@@ -537,6 +573,61 @@ BotSequencePlayback::AdvanceApproach(Player *bot, bool moving, BotSequenceFrame&
     return BotSequenceResult::Running;
 }
 
+// Whether the bot can go from its current motion into the recorded one
+bool BotSequencePlayback::CanFlowIn(Player *bot) const
+{
+    const BotSequenceSample& first = StartSample();
+
+    if (!IsOnGround(bot) || bot->GetLadder() || !first.onGround || IsCrouched(bot) != first.wantCrouch
+        || (!first.forwardmove && !first.rightmove)) {
+        return false;
+    }
+
+    const Vector error = first.origin - bot->origin;
+    const Vector track = m_sequence->OriginAt(first.time + BOT_SEQ_FLOW_LOOKAHEAD_MS) - first.origin;
+    const float  limit = DotProduct2D(error, track) < 0 ? BOT_SEQ_FLOW_PAST_DIST : BOT_SEQ_FLOW_DIST;
+
+    if (error.lengthXY() > limit || fabs(error.z) > STEPSIZE) {
+        return false;
+    }
+
+    const float speed       = bot->velocity.lengthXY();
+    const float trackLength = track.lengthXY();
+    if (speed < BOT_SEQ_FLOW_MIN_SPEED || trackLength < BOT_SEQ_STILL_SPEED * BOT_SEQ_FLOW_LOOKAHEAD_MS / 1000.0f
+        || DotProduct2D(bot->velocity, track) < BOT_SEQ_FLOW_MIN_COS * speed * trackLength) {
+        return false;
+    }
+
+    for (size_t i = m_state.startIndex; i < m_sequence->samples.size(); i++) {
+        const BotSequenceSample& sample = m_sequence->samples[i];
+        if (sample.time > first.time + BOT_SEQ_GRENADE_RAISE_MS) {
+            break;
+        }
+        if (sample.grenade != BotThrow::None) {
+            return false;
+        }
+    }
+
+    // Lift the feet, to pass over a step
+    const Vector  mins(bot->mins.x, bot->mins.y, bot->mins.z + STEPSIZE);
+    const trace_t trace = G_Trace(
+        bot->origin, mins, bot->maxs, first.origin, bot, MASK_PLAYERSOLID, qtrue, "BotSequencePlayback::CanFlowIn"
+    );
+    return !trace.startsolid && trace.fraction == 1.0f;
+}
+
+Vector BotSequencePlayback::ViewOffset(int time) const
+{
+    const int elapsed = time - m_state.phaseStart;
+
+    if (elapsed >= m_state.blendTime) {
+        return vec_zero;
+    }
+
+    const float frac = elapsed / (float)m_state.blendTime;
+    return m_state.blendOffset * (1.0f - frac * frac * (3.0f - 2.0f * frac));
+}
+
 void BotSequencePlayback::BeginAlign(Player *bot)
 {
     const BotSequenceSample& first = StartSample();
@@ -545,11 +636,9 @@ void BotSequencePlayback::BeginAlign(Player *bot)
     m_state.phaseStart  = level.inttime;
     m_state.alignAngles = bot->GetViewAngles();
 
-    const float turn = Q_max(
-        fabs(AngleSubtract(first.yaw, m_state.alignAngles[YAW])),
-        fabs(AngleSubtract(first.pitch, m_state.alignAngles[PITCH]))
-    );
-    m_state.alignTime = Q_clamp_int(turn * BOT_SEQ_ALIGN_MS_PER_DEGREE, BOT_SEQ_ALIGN_MIN_MS, BOT_SEQ_ALIGN_MAX_MS);
+    m_state.alignTime = GetAlignTime(Vector(
+        AngleSubtract(first.pitch, m_state.alignAngles[PITCH]), AngleSubtract(first.yaw, m_state.alignAngles[YAW]), 0
+    ));
 }
 
 BotSequenceResult BotSequencePlayback::AdvanceAlign(Player *bot, BotSequenceFrame& frame, const char *& reason)
@@ -592,6 +681,17 @@ BotSequenceResult BotSequencePlayback::AdvanceAlign(Player *bot, BotSequenceFram
 
 void BotSequencePlayback::BeginPlay(Player *bot)
 {
+    if (g_bot_debug_state->integer) {
+        gi.Printf(
+            "BOT %s: Enters '%s' from %s after %.1f s at %.0f units/s\n",
+            bot->client->pers.netname,
+            m_sequence->name.c_str(),
+            m_state.phase == BotSequencePhase::Align ? "a stop" : "its run",
+            (level.inttime - m_state.startTime) / 1000.0f,
+            bot->velocity.lengthXY()
+        );
+    }
+
     m_state.phase          = BotSequencePhase::Play;
     m_state.phaseStart     = level.inttime;
     m_state.cursor         = (float)StartSample().time;
@@ -604,9 +704,10 @@ void BotSequencePlayback::BeginPlay(Player *bot)
 
 void BotSequencePlayback::Measure(Player *bot, const Vector& error, int dt)
 {
-    const BotSequenceSample& sample = m_sequence->samples[m_state.sampleIndex];
-    const float              dist   = error.lengthXY();
-    const float yawError = fabs(AngleSubtract(bot->GetViewAngles()[YAW], m_sequence->AnglesAt(m_state.cursor)[YAW]));
+    const BotSequenceSample& sample   = m_sequence->samples[m_state.sampleIndex];
+    const float              dist     = error.lengthXY();
+    const float              yaw      = m_sequence->AnglesAt(m_state.cursor)[YAW] + ViewOffset(level.inttime)[YAW];
+    const float              yawError = fabs(AngleSubtract(bot->GetViewAngles()[YAW], yaw));
 
     m_fidelity.frames++;
     m_fidelity.playedMs += dt;
@@ -738,8 +839,10 @@ BotSequenceResult BotSequencePlayback::AdvancePlay(Player *bot, BotSequenceFrame
     const Vector recordedAngles = sequence.AnglesAt(m_state.cursor);
 
     frame.direct = true;
-    frame.angles = recordedAngles;
+    // The keys are computed for the view of the frame, so the bot still follows the track during the blend
+    frame.angles = recordedAngles + ViewOffset(level.inttime + level.intframetime);
     if (m_state.lookingAway) {
+        m_state.blendTime   = 0;
         frame.angles        = TurnToward(bot, recordedAngles);
         m_state.lookingAway = fabs(AngleSubtract(frame.angles[YAW], recordedAngles[YAW])) > 1.0f
                            || fabs(AngleSubtract(frame.angles[PITCH], recordedAngles[PITCH])) > 1.0f;
