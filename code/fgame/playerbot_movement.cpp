@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "playerbot_combat_clips.h"
 #include "playerbot.h"
+#include "playerbot_door.h"
 #include "playerbot_spatial.h"
 #include "debuglines.h"
 #include "g_phys.h"
@@ -37,6 +38,10 @@ static constexpr float BOT_YIELD_MIN_ALIGNMENT  = 0.5f;
 static constexpr int   BOT_YIELD_DURATION_MS    = 750;
 static constexpr int   BOT_YIELD_COOLDOWN_MS    = 500;
 
+static constexpr float BOT_DOOR_ARRIVE_DIST = 6.0f;
+static constexpr int   BOT_DOOR_DETOUR_MS   = 2500;
+static constexpr int   BOT_DOOR_USE_MS      = 1000;
+
 BotMovement::BotMovement()
 {
     controlledEntity = NULL;
@@ -49,6 +54,7 @@ BotMovement::BotMovement()
 
     m_stuck.reset();
     m_collision.reset();
+    m_door.reset();
     m_jump.reset();
     m_ladder.reset();
     m_yield.reset();
@@ -264,7 +270,7 @@ bool BotMovement::MoveThink(usercmd_t& botcmd)
     if (!botcmd.upmove && level.inttime < m_collision.crouchUntil) {
         botcmd.upmove = -127;
     }
-    return !botcmd.upmove && !m_jump.active && !m_collision.active && !m_bGaveUp
+    return !botcmd.upmove && !m_jump.active && !m_collision.active && !m_door.active && !m_bGaveUp
         && !controlledEntity->GetLadder() && !m_pPath->IsQuerying();
 }
 
@@ -1003,6 +1009,7 @@ void BotMovement::NewMove()
 {
     m_bPathing       = true;
     m_bGaveUp        = false;
+    m_door.reset();
     m_bMoveCompleted = false;
 
     if (m_stuckPolicy != BotStuckPolicy::Ignore) {
@@ -1124,6 +1131,10 @@ Vector BotMovement::FixDeltaFromCollision(const Vector& delta)
         return delta;
     }
 
+    if (AdvanceDoorDetour(newDelta)) {
+        return newDelta;
+    }
+
     if (level.inttime < m_collision.checkTime + 250 || m_jump.active) {
         if (m_collision.active) {
             newDelta = m_collision.avoidancePos - controlledEntity->origin;
@@ -1186,6 +1197,10 @@ Vector BotMovement::FixDeltaFromCollision(const Vector& delta)
             up      = upXY;
             target  = targetXY;
         }
+    }
+
+    if (trace.fraction < 1.0 && StartDoorDetour(trace, dest) && AdvanceDoorDetour(newDelta)) {
+        return newDelta;
     }
 
     if (trace.fraction < 1.0) {
@@ -1256,6 +1271,133 @@ Vector BotMovement::FixDeltaFromCollision(const Vector& delta)
     }
 
     return delta;
+}
+
+/*
+====================
+StartDoorDetour
+
+The navigation mesh has no doors, so a path can go through the leaf of an open one.
+Returns true if the bot can walk around it.
+====================
+*/
+bool BotMovement::StartDoorDetour(const trace_t& trace, const Vector& goal)
+{
+    if (!trace.ent || !trace.ent->entity || !trace.ent->entity->isSubclassOf(RotatingDoor)) {
+        return false;
+    }
+
+    Door *door = static_cast<Door *>(trace.ent->entity);
+    if (!door->isOpen()) {
+        return false;
+    }
+
+    const Vector&       origin = controlledEntity->origin;
+    const BotDoor::Leaf leaf {
+        {door->origin.x, door->origin.y},
+        door->angles.y,
+        door->mins.x,
+        door->mins.y,
+        door->maxs.x,
+        door->maxs.y
+    };
+    const auto detour =
+        BotDoor::AroundLeaf(leaf, {origin.x, origin.y}, {goal.x, goal.y}, controlledEntity->maxs.x);
+    if (!detour) {
+        return false;
+    }
+
+    const Vector around(detour->around.x, detour->around.y, origin.z);
+    const Vector beyond(detour->beyond.x, detour->beyond.y, origin.z);
+    const Vector step(0, 0, STEPSIZE);
+    Vector       maxs = controlledEntity->maxs;
+    maxs.z -= STEPSIZE;
+
+    // Other players move away, they do not close the way
+    const auto clear = [&](const Vector& from, const Vector& to)
+    {
+        const trace_t hit = BotSpatial::Trace(
+            from + step,
+            controlledEntity->mins,
+            maxs,
+            to + step,
+            controlledEntity,
+            MASK_PLAYERSOLID & ~CONTENTS_BODY,
+            qtrue,
+            "BotMovement::StartDoorDetour"
+        );
+        return !hit.startsolid && hit.fraction == 1.0f;
+    };
+    const auto grounded = [&](const Vector& at)
+    {
+        const trace_t hit = BotSpatial::Trace(
+            at + step,
+            controlledEntity->mins,
+            maxs,
+            at - step,
+            controlledEntity,
+            MASK_PLAYERSOLID & ~CONTENTS_BODY,
+            qtrue,
+            "BotMovement::StartDoorDetour"
+        );
+        return hit.fraction < 1.0f;
+    };
+
+    const bool open = clear(origin, around) && clear(around, beyond) && grounded(around) && grounded(beyond);
+
+    if (g_bot_debug_state->integer) {
+        gi.Printf(
+            "BOT[%d] door detour %s at (%.0f %.0f %.0f)\n",
+            controlledEntity->entnum,
+            open ? "around" : "blocked, using the door",
+            origin.x,
+            origin.y,
+            origin.z
+        );
+    }
+
+    if (!open) {
+        m_door.pushUntil = level.inttime + BOT_DOOR_USE_MS;
+        return false;
+    }
+
+    m_door.reset();
+    m_door.door        = door;
+    m_door.points[0]   = around;
+    m_door.points[1]   = beyond;
+    m_door.until       = level.inttime + BOT_DOOR_DETOUR_MS;
+    m_door.active      = true;
+    m_collision.active = false;
+    return true;
+}
+
+// Sets the way to the next point. Returns false when there is no detour, or no more.
+bool BotMovement::AdvanceDoorDetour(Vector& delta)
+{
+    if (!m_door.active) {
+        return false;
+    }
+
+    if (!m_door.door || !m_door.door->isOpen() || level.inttime >= m_door.until) {
+        m_door.reset();
+        return false;
+    }
+
+    for (; m_door.next < 2; m_door.next++) {
+        delta   = m_door.points[m_door.next] - controlledEntity->origin;
+        delta.z = 0;
+        if (delta.lengthXYSquared() > Square(BOT_DOOR_ARRIVE_DIST)) {
+            return true;
+        }
+    }
+
+    m_door.reset();
+    return false;
+}
+
+bool BotMovement::ShouldUseOpenDoor() const
+{
+    return level.inttime < m_door.pushUntil;
 }
 
 /*
@@ -1449,6 +1591,7 @@ void BotMovement::ClearMove(bool completed)
     m_bPathing       = false;
     m_bMoveCompleted = completed;
     m_stuck.reset();
+    m_door.reset();
 
     if (m_pPath) {
         m_pPath->Clear();
@@ -1507,6 +1650,15 @@ Vector BotMovement::GetCurrentPathDirection() const
     }
 
     return m_pPath->GetCurrentDirection();
+}
+
+Vector BotMovement::GetViewDirection() const
+{
+    if (m_door.active && m_door.next < 2) {
+        return CalculateDir(m_door.points[m_door.next] - controlledEntity->origin);
+    }
+
+    return GetCurrentPathDirection();
 }
 
 // Construct for a single query with the perceived target bearing or current path tangent.

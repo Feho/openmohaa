@@ -1819,7 +1819,7 @@ void BotController::UpdateBotStates(void)
             RestoreStance();
         }
         if (!ScriptControlsUse() && command.useButton != BotButtonAction::Hold) {
-            CheckUse();
+            CheckUse(movement.ShouldUseOpenDoor());
         }
     }
 
@@ -2124,7 +2124,7 @@ void BotController::AimAtAimNode()
         return;
     } else {
         Vector targetAngles;
-        targetAngles   = movement.GetCurrentPathDirection().toAngles();
+        targetAngles   = movement.GetViewDirection().toAngles();
         targetAngles.x = 0;
         rotation.SetTargetAngles(targetAngles);
     }

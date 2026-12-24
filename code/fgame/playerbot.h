@@ -38,6 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_roles.h"
 #include "playerbot_support.h"
 #include "player.h"
+#include "doors.h"
 #include "navigate.h"
 #include "navigation_path.h"
 #include "playerbot_beliefs.h"
@@ -94,6 +95,23 @@ struct BotCollisionState {
     void reset()
     {
         *this = BotCollisionState();
+    }
+};
+
+/**
+ * @brief Way around the leaf of an open door that the path goes through.
+ */
+struct BotDoorState {
+    SafePtr<Door> door;
+    Vector        points[2];         // Around the free edge, one on each side
+    int           next      = 0;     // Next point
+    int           until     = 0;     // Gives up then
+    int           pushUntil = 0;     // No way around: use the door until then
+    bool          active    = false; // Currently walking around
+
+    void reset()
+    {
+        *this = BotDoorState();
     }
 };
 
@@ -204,6 +222,10 @@ public:
     // Distance to the next bend of the path, nothing when the path goes straight to its end
     std::optional<float> GetDistanceToNextCorner() const;
     void   SetWaitingForLadder(FuncLadder *ladder);
+    // Where to look while moving: along the path, or along the way around a door
+    Vector GetViewDirection() const;
+    // An open door is in the way, without room to walk around it
+    bool   ShouldUseOpenDoor() const;
 
 private:
     Vector CalculateDir(const Vector& delta) const;
@@ -218,6 +240,8 @@ private:
     bool   FindPlayerPushDirection(Vector& pushDirection) const;
     bool   FindYieldDestination(const Vector& pushDirection, Vector& destination) const;
     Vector FixDeltaFromCollision(const Vector& delta);
+    bool   StartDoorDetour(const trace_t& trace, const Vector& goal);
+    bool   AdvanceDoorDetour(Vector& delta);
     void   CalculateBestFrontAvoidance(
           const Vector& targetOrg,
           float         maxDist,
@@ -247,6 +271,7 @@ private:
     // Grouped state structs (prevents partial-reset bugs)
     BotStuckState     m_stuck;
     BotCollisionState m_collision;
+    BotDoorState      m_door;
     BotJumpState      m_jump;
     BotLadderState    m_ladder;
     BotYieldState     m_yield;
