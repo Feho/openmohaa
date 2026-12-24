@@ -371,6 +371,7 @@ extern cvar_t *g_bot_patrol_tactical_chance;
 extern cvar_t *g_bot_patrol_take_distance;
 extern cvar_t *g_bot_patrol_take_resume;
 extern cvar_t *g_bot_patrol_take_chain;
+extern cvar_t *g_bot_aftermath_chance;
 extern cvar_t *g_bot_take_mark_margin;
 extern cvar_t *g_bot_autorecord;
 extern cvar_t *g_bot_autorecord_max;

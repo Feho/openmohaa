@@ -536,6 +536,18 @@ In team modes a bot skips a track that would cross a teammate's running track at
 
 The `bot_take_selection` fixture covers entry points, scoring, ranking and crossings. In six 75-second TDM matches with 8 bots on `dm/mohdm4` and 127 usable tracks, 62 chains reached their entry in 0.5 s (median) and 2.2 s at most. 29 of them joined without stopping, and no playback was blocked. With 32 bots, four matches with chaining had 8 blocked playbacks and four without had none, so crowded maps still need work. The mean game time per frame did not rise. How it looks to a player is not verified yet.
 
+### After a fight
+
+Bots can replay what a human did in the seconds after the last shot, once they killed an enemy or gave up a search. `Extract` keeps the quiet time after a shot until the player runs off, up to six seconds, and drops moments with a jump, a grenade or a use press. `Cost` weighs the outcome, the recorded spot, duration against caution, stance and weapon. A route is checked with hull, ground and lean traces from the shared budget over several frames, then the bot falls back to playing the moment in place.
+
+After a kill the bot still looks for another enemy for 250 ms. Departures within 600 ms are not replayed, so lingering is overrepresented among the moments and `g_bot_aftermath_chance` makes up for it.
+
+Recordings gained an optional section with weapon, kill and reload events. Earlier readers skip it.
+
+The `bot_aftermath` and `bot_recording` fixtures cover extraction, choice, adaptation and the new section. How it looks to a player, and events recorded from a human rather than from a bot, are not verified yet.
+
+On `dm/mohdm4` with 16 bots, 52 TDM matches of 100 to 105 seconds were compared, half of them with the feature off. A bot that got a kill died within five seconds in 22.5% of cases with it and 18.8% without. The 95% interval of the difference runs from -0.5 to 8 points, so a small increase is not ruled out. Mean game time per frame was the same. Half of the moments that ended early did so on a visible enemy, and few play on their recorded spot.
+
 ### Implementation and verification workflow
 
 1. Read the current controller guidance and run `just --list`. Keep movement side effects within the existing allowlist. Refresh CMake with `just reconfigure` after adding or removing translation units. Use `just bots` for guarded builds and `just check-bots` for guarded builds, CTest and whitespace checks.

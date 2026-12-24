@@ -563,6 +563,7 @@ void BotLookClips::Cleanup()
     m_recent.clear();
     m_human.Clear();
     m_humanRuns.Clear();
+    botManager.GetAftermathMoments().Clear();
     ResetBotStats();
     m_revision    = -1;
     m_numTakes    = 0;
@@ -712,6 +713,7 @@ void BotLookClips::Refresh()
     m_recent.clear();
     m_human.Clear();
     m_humanRuns.Clear();
+    botManager.GetAftermathMoments().Clear();
     m_revision    = manager.GetRevision();
     m_numTakes    = 0;
     m_numBadTakes = 0;
@@ -735,6 +737,7 @@ void BotLookClips::Refresh()
             continue;
         }
         CutClips(*take, path, m_clips);
+        botManager.GetAftermathMoments().Add(*take, path);
 
         std::vector<BotRunPoint> run;
         for (const BotSequenceSample& sample : take->samples) {

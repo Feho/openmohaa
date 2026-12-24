@@ -868,8 +868,11 @@ bool BotController::NoticeEvent(
 
     // Changed in OPM
     //  Nearby weapon fire, explosions and grenades bypass the probability gate.
-    const bool isNoticed =
-        isRelevant && ((isLoudThreat && distance <= BOT_SOUND_CLOSE_DIST) || fRangeFactor >= BotRandom());
+    //  Right after a fight the bot is on its guard, and does not miss steps either.
+    const bool alert     = m_aftermath.playing && (isLoudThreat || iType == AI_EVENT_FOOTSTEP);
+    const bool isNoticed = isRelevant
+                        && (((isLoudThreat || alert) && distance <= BOT_SOUND_CLOSE_DIST)
+                            || fRangeFactor >= BotRandom());
 
     if (isNoticed && !m_enemy.visible && pSentOwner && pSentOwner == m_combat.fragContact
         && (iType == AI_EVENT_WEAPON_FIRE || iType == AI_EVENT_FOOTSTEP)
@@ -884,9 +887,9 @@ bool BotController::NoticeEvent(
 
     // Added in OPM
     //  A live sequence yields to a fight or steps heard close by, as a patrolling player would
-    if (isNoticed && m_sequence.IsLive() && (isLoudThreat || iType == AI_EVENT_FOOTSTEP) && bMayInvestigate
-        && distance <= BOT_SOUND_CLOSE_DIST) {
-        StopSequence("heard something nearby");
+    if (isNoticed && m_sequence.IsLive() && (isLoudThreat || iType == AI_EVENT_FOOTSTEP)
+        && (bMayInvestigate || alert) && distance <= BOT_SOUND_CLOSE_DIST) {
+        InterruptSequence("heard something nearby");
     }
 
     if (isNoticed && bMayInvestigate && CanInvestigate(vPos, iType)) {
@@ -957,7 +960,7 @@ void BotController::Damaged(const Event& ev)
         if (m_patrolTake.playing && m_patrolTake.committed) {
             return;
         }
-        StopSequence("damaged");
+        InterruptSequence("damaged");
     }
 
     // Fatal damage has already been handled by Killed.

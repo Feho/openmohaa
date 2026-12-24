@@ -258,6 +258,18 @@ A bot can enter a track at its start or about every second along it, as long as 
 
 Half the time the bot commits to the track, ignoring sounds and unseen damage. Otherwise it can break off to investigate a nearby threat or react to damage. Both modes yield to a visible enemy or nearby grenade. The original choice survives a rejoin. Explicit `botseq play` keeps its own playback rules.
 
+### `g_bot_aftermath_chance`
+
+Default **0.7**. Probability that a bot lingers after killing an enemy, or after a search for a lost enemy found nothing. It then replays what a recorded human did right after the last shot, for up to six seconds. The value is a mean. Cautious bots linger more often and choose longer moments, bold bots less often and shorter ones. Set to **0** to send bots straight back to patrol.
+
+The moments come from the automatic human recordings of all maps. A bot close to where one was recorded, facing the same way, prefers to replay it there. Otherwise the moment is turned toward the last known enemy position, with up to 30 degrees of extra pivot when something is in the way. If no movement fits, the bot stays in place and keeps the view, stance and lean only.
+
+A visible enemy, damage, a nearby grenade, shots within 1,000 units, steps within 700 units, a script or a team objective ends it at once. Bots skip it with a team task, on an observation post, or in team modes when an ally within 512 units is already doing it. During it, a bot reloads only below 60% of a clip, after a short delay. The usual reload rule applies the rest of the time. Afterwards the bot rejoins the patrol track that the fight interrupted if it is close, or looks for another one.
+
+New recordings also keep the weapon fired, kills with the victim's position, and the start of reloads, without names. After a kill, bots prefer moments known to follow a kill. Older recordings remain usable.
+
+`botseq patrol` prints the number of moments and how they were played and ended. `g_bot_debug_state 1` logs each decision.
+
 ### Automatic tactical positions
 
 In team modes with bots and a valid Recast mesh, the server surveys reachable surfaces in the background. No map edits or human recordings are required. The survey checks standing clearance and compares eight horizontal sightlines with nearby obstacles behind the player and at crouch height. It samples up to four ground polygons per simulation frame. A shared, in-memory cache retains up to 4,096 candidates for this level. It starts empty on the next map, even if the underlying navigation mesh came from disk.

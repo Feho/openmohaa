@@ -397,6 +397,9 @@ BotMoveClearReason BotController::RefreshAttackState(void)
     } else {
         m_combat.aim.Interrupt();
         if (m_combat.attackTime && now >= m_combat.attackTime) {
+            if (m_combat.search.action != BotTactics::Action::None) {
+                FightEnded(false);
+            }
             ClearEnemy();
             return BotMoveClearReason::AttackExpired;
         }
@@ -658,6 +661,7 @@ void BotController::AdvanceSearch(BotCombatIntent& intent)
             intent.upmove  = -127;
         }
         if (search.action == Action::Leave) {
+            FightEnded(false);
             ClearEnemy();
         }
     }

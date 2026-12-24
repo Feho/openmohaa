@@ -522,6 +522,9 @@ namespace BotCapture
             && owner->IsSubclassOfPlayer()) {
             botManager.GetSequenceManager().NoticeGrenade(static_cast<Player *>(owner), weapon);
         }
+        if (weapon && owner && owner->IsSubclassOfPlayer()) {
+            botManager.GetSequenceManager().NoticeShot(static_cast<Player *>(owner), weapon);
+        }
         if (!Enabled() || !weapon) {
             return {};
         }
@@ -572,6 +575,13 @@ namespace BotCapture
 
     void Death(Player *victim, Entity *attacker, Entity *inflictor, int cause)
     {
+        // A mine kills long after the player left it
+        if (attacker && attacker != victim && attacker->IsSubclassOfPlayer() && cause != MOD_LANDMINE) {
+            Player *killer = static_cast<Player *>(attacker);
+            if (g_gametype->integer < GT_TEAM || killer->GetTeam() != victim->GetTeam()) {
+                botManager.GetSequenceManager().NoticeKill(killer, victim);
+            }
+        }
         Outcome(victim, attacker, inflictor, 0, cause, Kind::Death);
     }
 

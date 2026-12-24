@@ -1172,6 +1172,19 @@ str BotSequenceManager::GetAutoName(const char *prefix) const
     return "";
 }
 
+// Events that are still within a take cut to these times, relative to its new start
+static std::vector<BotTakeEvent> CutEvents(const std::vector<BotTakeEvent>& events, int from, int to)
+{
+    std::vector<BotTakeEvent> kept;
+    for (const BotTakeEvent& event : events) {
+        if (event.time >= from && event.time <= to) {
+            kept.push_back(event);
+            kept.back().time -= from;
+        }
+    }
+    return kept;
+}
+
 bool BotSequenceManager::SaveSequence(const BotSequence& sequence, str& path) const
 {
     BotRecording::Take take {
@@ -1181,8 +1194,11 @@ bool BotSequenceManager::SaveSequence(const BotSequence& sequence, str& path) co
         sequence.interval,
         sequence.automatic,
         sequence.bot,
+        {},
         {}
     };
+    // An event can come after the last sample, when the take ended before the next one
+    take.events = CutEvents(sequence.events, 0, sequence.Duration());
     take.samples.reserve(sequence.samples.size());
     for (const auto& sample : sequence.samples) {
         take.samples.push_back({sample, sample.origin.x, sample.origin.y, sample.origin.z});
@@ -1240,6 +1256,7 @@ static bool ReadSequenceFile(const str& path, BotSequence& sequence, str& error)
     sequence.interval  = take.interval;
     sequence.bot       = take.bot;
     sequence.automatic = take.automatic;
+    sequence.events    = std::move(take.events);
     sequence.samples.reserve(take.samples.size());
     for (const auto& sample : take.samples) {
         sequence.samples.push_back({sample, Vector(sample.x, sample.y, sample.z)});
@@ -1399,6 +1416,55 @@ void BotSequenceManager::NoticeGrenade(const Player *player, Weapon *weapon)
     recording.grenadeWeapon = nullptr;
 }
 
+void BotSequenceManager::AddEvent(
+    Recording& recording, BotTakeEventKind kind, Weapon *weapon, const Vector& position
+)
+{
+    const auto& samples = recording.sequence.samples;
+    auto&       events  = recording.sequence.events;
+    if (samples.empty() || events.size() >= BotRecording::MaxEvents) {
+        return;
+    }
+
+    BotTakeEvent event;
+    event.kind   = kind;
+    event.time   = Q_max(samples.back().time, recording.player->client->ps.commandTime - recording.startTime);
+    event.weapon = weapon ? weapon->getName().c_str() : "none";
+    event.x      = position.x;
+    event.y      = position.y;
+    event.z      = position.z;
+    // The victim can be out of bounds. That must not spoil the take.
+    if (!BotRecording::ValidEvent(event)) {
+        return;
+    }
+    if (kind == BotTakeEventKind::Weapon) {
+        recording.firedWeapon = event.weapon.c_str();
+    }
+    events.push_back(std::move(event));
+}
+
+void BotSequenceManager::NoticeShot(const Player *player, Weapon *weapon)
+{
+    const int index = FindRecording(player);
+    if (index >= 0 && m_recordings[index].firedWeapon != weapon->getName()) {
+        AddEvent(m_recordings[index], BotTakeEventKind::Weapon, weapon, player->origin);
+    }
+}
+
+void BotSequenceManager::NoticeKill(const Player *player, const Player *victim)
+{
+    const int index = FindRecording(player);
+    if (index >= 0) {
+        AddEvent(m_recordings[index], BotTakeEventKind::Kill, player->GetActiveWeapon(WEAPON_MAIN), victim->origin);
+    }
+}
+
+static bool IsReloading(const Player *player)
+{
+    Weapon *weapon = player->GetActiveWeapon(WEAPON_MAIN);
+    return weapon && weapon->GetState() == WEAPON_RELOADING;
+}
+
 static bool AutoEnabled(bool bot)
 {
     return !BotLearn::Frozen() && g_gametype->integer != GT_SINGLE_PLAYER
@@ -1532,6 +1598,12 @@ bool BotSequenceManager::AddSample(Recording& recording, const char *& cancelRea
     }
 
     samples.push_back(sample);
+
+    const bool reloading = IsReloading(player);
+    if (reloading && !recording.reloading) {
+        AddEvent(recording, BotTakeEventKind::Reload, player->GetActiveWeapon(WEAPON_MAIN), player->origin);
+    }
+    recording.reloading = reloading;
     return true;
 }
 
@@ -1580,6 +1652,7 @@ void BotSequenceManager::TrimIdle(BotSequence& sequence)
     );
 
     const int offset = samples.front().time;
+    sequence.events  = CutEvents(sequence.events, offset, samples.back().time);
     for (BotSequenceSample& sample : samples) {
         sample.time -= offset;
     }
@@ -1945,6 +2018,7 @@ void BotSequenceManager::CommandStop(const BotSequenceCaller& caller) const
 void BotSequenceManager::CommandPatrol(const BotSequenceCaller& caller) const
 {
     botManager.GetPatrolTakes().PrintStatus(caller);
+    botManager.GetAftermathMoments().PrintStatus(caller);
 }
 
 void BotSequenceManager::CommandLookClips(const BotSequenceCaller& caller) const
@@ -2016,6 +2090,7 @@ void BotSequenceManager::StartRecording(
     recording.caller             = caller;
     recording.team               = player->GetTeam();
     recording.lastHealth         = player->health;
+    recording.reloading          = IsReloading(player);
     recording.sequence.bot       = (player->edict->r.svFlags & SVF_BOT) != 0;
     recording.sequence.automatic = automatic;
     recording.buttons            = player->GetLastUsercmd().buttons;
@@ -2193,19 +2268,20 @@ BotSequenceWithoutMarks(const std::shared_ptr<const BotSequence>& take, int marg
 
     std::vector<std::shared_ptr<const BotSequence>> pieces;
     std::shared_ptr<BotSequence>                    piece;
+    int                                             pieceStart = 0;
 
     const auto closePiece = [&]()
     {
         if (piece && piece->Duration() >= minMs) {
             piece->name = va("%s-%d", take->name.c_str(), (int)pieces.size() + 1);
+            piece->events = CutEvents(take->events, pieceStart, pieceStart + piece->Duration());
             piece->Prepare();
             pieces.push_back(piece);
         }
         piece.reset();
     };
 
-    size_t nextMark   = 0;
-    int    pieceStart = 0;
+    size_t nextMark = 0;
     for (const BotSequenceSample& sample : samples) {
         while (nextMark < markTimes.size() && markTimes[nextMark] + marginMs < sample.time) {
             nextMark++;

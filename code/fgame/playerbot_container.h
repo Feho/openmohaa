@@ -84,7 +84,7 @@ namespace BotRecording
 
     using Sections = std::array<Section, 13>;
 
-    std::string WriteContainer(uint16_t kind, std::initializer_list<OutputSection> sections);
+    std::string WriteContainer(uint16_t kind, const std::vector<OutputSection>& sections);
     bool
     OpenContainer(std::string_view bytes, uint16_t kind, unsigned required, Sections& sections, unsigned accepted = 0);
 } // namespace BotRecording

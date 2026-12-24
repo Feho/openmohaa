@@ -20,9 +20,23 @@ enum class BotThrow : uint8_t {
     Secondary
 };
 
+// What happened during a take, beyond the marks of its samples
+enum class BotTakeEventKind : uint8_t {
+    Weapon, // The first shot, or a shot with another weapon than the previous one
+    Kill,   // The player killed an enemy, who was at x, y, z
+    Reload  // The player started to reload
+};
+
+struct BotTakeEvent {
+    BotTakeEventKind kind = BotTakeEventKind::Weapon;
+    int              time = 0; // Milliseconds since the first sample
+    std::string      weapon;   // The weapon in hand
+    float            x = 0, y = 0, z = 0;
+};
+
 struct BotSampleFields {
     BotThrow          grenade     = BotThrow::None; // Trigger press confirmed by a projectile launch
-    int               time        = 0; // Milliseconds since the first sample
+    int               time        = 0;              // Milliseconds since the first sample
     float             pitch       = 0.0f;
     float             yaw         = 0.0f;
     int               forwardmove = 0; // Keys that led to this sample, so they apply to the time before it
@@ -43,6 +57,7 @@ namespace BotRecording
     constexpr size_t MaxSamples  = 8192;
     constexpr int    MaxGap      = 1000;
     constexpr int    MaxDuration = 60000;
+    constexpr size_t MaxEvents   = 256;
 
     // Allow a 64-unit margin and up to 2000 world units per second.
     constexpr float MaxStep(int elapsedMs)
@@ -99,13 +114,15 @@ namespace BotRecording
     };
 
     struct Take {
-        std::string         map, team, weapon;
-        int                 interval  = 0;
-        bool                automatic = false, bot = false;
-        std::vector<Sample> samples;
+        std::string               map, team, weapon;
+        int                       interval  = 0;
+        bool                      automatic = false, bot = false;
+        std::vector<Sample>       samples;
+        std::vector<BotTakeEvent> events; // In time order
     };
 
     bool        ValidMap(std::string_view map);
+    bool        ValidEvent(const BotTakeEvent& event);
     std::string Encode(const Take& take);
     bool        Decode(std::string_view bytes, Take& take);
 } // namespace BotRecording

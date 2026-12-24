@@ -392,6 +392,9 @@ BotMoveClearReason BotController::RefreshPerceptionState(void)
             RefreshAttackState();
             RefreshFragMemory();
             RefreshGrenadeState();
+            if (m_aftermath.playing) {
+                RefreshTeam();
+            }
         }
         CheckSequenceInterruption();
         return BotMoveClearReason::None;
@@ -402,7 +405,8 @@ BotMoveClearReason BotController::RefreshPerceptionState(void)
     BotSetMoveClearReason(moveClearReason, RefreshCuriousState());
     RefreshGrenadeState();
     RefreshTeam();
-    if (m_team.goal.task == BotTeam::Task::None) {
+    RefreshAftermath();
+    if (m_team.goal.task == BotTeam::Task::None && !m_aftermath.pendingAt && !m_sequence.IsActive()) {
         RefreshPatrolState();
     }
 
@@ -568,7 +572,8 @@ bool BotController::PlaySequence(
     const BotSequenceCaller&           caller,
     str&                               error,
     size_t                             startIndex,
-    bool                               flow
+    bool                               flow,
+    bool                               keepPatrolTake
 )
 {
     if (!sequence || startIndex >= sequence->samples.size()) {
@@ -587,7 +592,10 @@ bool BotController::PlaySequence(
         return false;
     }
 
-    StopSequence("replaced by another sequence");
+    if (!keepPatrolTake) {
+        AbandonPatrolTakeResume("replaced by another sequence");
+    }
+    EndSequence(BotSequenceResult::Aborted, "replaced by another sequence", true);
 
     // Drop the current activity, including anything that would interrupt the sequence later
     ClearEnemy();
@@ -626,6 +634,8 @@ void BotController::CheckSequenceInterruption(void)
             InterruptPatrolTake("enemy spotted");
         } else if (m_grenade.grenade || m_grenade.avoidTime > level.inttime) {
             InterruptPatrolTake("grenade nearby");
+        } else if (m_aftermath.playing && m_team.goal.task != BotTeam::Task::None) {
+            EndSequence(BotSequenceResult::Aborted, "team objective", true);
         }
     }
 }
@@ -651,6 +661,10 @@ void BotController::EndSequence(BotSequenceResult result, const char *reason, bo
         botManager.GetPatrolTakes().Release(controlledEnt ? controlledEnt->entnum : -1, outcome);
         m_patrolTake.playing = false;
         m_patrolTake.take.reset();
+    }
+
+    if (m_aftermath.playing) {
+        EndAftermath(result, reason, interrupted);
     }
 
     const BotSequenceFidelity& fidelity = m_sequence.GetFidelity();
@@ -941,6 +955,11 @@ BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
             // Fill this frame too, so that the bot does not pause between the takes
             result = m_sequence.Advance(controlledEnt, movement.IsMoving(), intent.sequence, reason);
         }
+    } else if (result == BotSequenceResult::Completed && m_aftermath.playing) {
+        EndSequence(result, reason);
+        if (ContinueAfterAftermath()) {
+            result = m_sequence.Advance(controlledEnt, movement.IsMoving(), intent.sequence, reason);
+        }
     }
 
     if (result != BotSequenceResult::Running) {
@@ -952,6 +971,7 @@ BotTacticalIntent BotController::AdvanceSequenceAndBuildIntent(void)
     }
 
     intent.mode        = BotTacticalMode::Sequence;
+    intent.reload      = AdvanceAftermathReload();
     intent.attackLeft  = BotButtonAction::Clear;
     intent.attackRight = BotButtonAction::Clear;
 
@@ -1284,6 +1304,9 @@ void BotController::ApplyScriptControl(BotResolvedCommand& command)
     if (m_scriptControl.reloadRequested) {
         command.reload                    = true;
         m_scriptControl.reloadRequested = false;
+        if (!m_aftermath.playing) {
+            m_aftermath.reset(); // Waiting for one holds reloads back
+        }
     }
 }
 
@@ -1651,7 +1674,8 @@ void BotController::UpdateBotStates(void)
 {
     m_botCmd.serverTime = level.svsTime;
 
-    if (g_bot_manualmove->integer || IsScriptControlled() || m_sequence.IsActive() || controlledEnt->IsDead()
+    if (g_bot_manualmove->integer || IsScriptControlled()
+        || (m_sequence.IsActive() && !m_aftermath.playing) || controlledEnt->IsDead()
         || controlledEnt->IsSpectator() || controlledEnt->GetTeam() == TEAM_NONE
         || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
         botManager.getControllerManager().LeaveTeam(controlledEnt->entnum);
@@ -2117,8 +2141,8 @@ void BotController::CheckReload(void)
 {
     Weapon *weap;
 
-    if (level.inttime < m_iLastFireTime + 2000) {
-        // Don't reload while attacking
+    if (m_aftermath.pendingAt || (level.inttime < m_iLastFireTime + 2000 && !m_aftermath.playing)) {
+        // Don't reload while attacking. An aftermath has its own rule.
         return;
     }
 
@@ -2335,6 +2359,7 @@ void BotController::Spawned(void)
     m_debugTravelTime = 0;
     StopSequence("the bot respawned");
     m_patrolTake.reset();
+    m_aftermath.reset();
     m_clearSequencePath = false;
     FinishActiveScriptCommand(BotScriptCommandStatus::Cancelled);
     m_randomSeed = ((controlledEnt ? controlledEnt->entnum : 0) + 1) * 1103515245u ^ level.inttime;
@@ -2414,6 +2439,7 @@ void BotController::Killed(const Event& ev)
     m_combat.motion.Interrupt();
     m_combat.aim.Interrupt();
     StopSequence("the bot died");
+    m_aftermath.reset();
     EndInvestigation("killed", false);
     ClearOverwatchAnchor("killed", false);
     ScriptReleaseControl();
@@ -2483,6 +2509,13 @@ void BotController::GotKill(const Event& ev)
     // Extend attack time briefly to allow scanning for new targets
     if (m_combat.attackTime) {
         m_combat.attackTime = level.inttime + 500 + (int)BotRandom(1000.0f);
+        Entity *victim = ev.NumArgs() ? ev.GetEntity(1) : NULL;
+        // Breaking an object also comes here
+        if (victim && victim != controlledEnt && victim->IsSubclassOfPlayer()
+            && (g_gametype->integer < GT_TEAM
+                || static_cast<Player *>(victim)->GetTeam() != controlledEnt->GetTeam())) {
+            FightEnded(true);
+        }
     }
 
     if (g_bot_instamsg_chance->integer && level.inttime >= m_iNextTauntTime

@@ -156,4 +156,67 @@ int main(int argc, char **argv)
     if (Decode(throws, decoded)) {
         return 14;
     }
+
+    // Events are optional: takes without any do not have the section
+    if (!decoded.events.empty() || Encode(take).size() != golden.size() + 12 + take.samples.size()) {
+        return 15;
+    }
+    take.events = {
+        {BotTakeEventKind::Weapon, 0,   "M1 Garand", 1,   2,   3 },
+        {BotTakeEventKind::Kill,   250, "M1 Garand", 100, -50, 16},
+        {BotTakeEventKind::Reload, 250, "",          0,   0,   0 },
+    };
+    const auto combat = Encode(take);
+    if (!Decode(combat, decoded) || decoded.events.size() != 3 || Encode(decoded) != combat
+        || decoded.events[1].kind != BotTakeEventKind::Kill || decoded.events[1].time != 250
+        || decoded.events[1].weapon != "M1 Garand" || decoded.events[1].y != -50
+        || decoded.samples.back().grenade != BotThrow::Secondary) {
+        return 16;
+    }
+    // The last event is 19 bytes: kind, time, empty name, position
+    const auto reload = combat.size() - 19;
+    for (auto [offset, value] : std::initializer_list<std::pair<size_t, uint32_t>> {
+             {reload,     3         }, // Unknown kind, and time 0 before the previous event
+             {reload + 1, 0         },
+             {reload + 1, 251       },
+             {reload + 7, 0x7fc00000},
+             {reload + 7, 0x47000000},
+             {reload + 5, 5         }
+    }) {
+        bad = combat;
+        Put32(bad, offset, value);
+        Seal(bad);
+        if (Decode(bad, decoded)) {
+            std::cerr << "Accepted malformed event at " << offset << '\n';
+            return 17;
+        }
+    }
+    bad         = combat;
+    bad[reload] = 3;
+    Seal(bad);
+    if (Decode(bad, decoded)) {
+        return 18;
+    }
+    // Truncated section
+    bad                 = combat.substr(0, combat.size() - 1);
+    const size_t events = combat.size() - 3 * 19 - 2 * 9 - 12;
+    Put32(bad, events + 4, 3 * 19 + 2 * 9 - 1);
+    Seal(bad);
+    if (Decode(bad, decoded)) {
+        return 19;
+    }
+    auto broken              = take;
+    broken.events[1].x       = 1e6f;
+    auto unordered           = take;
+    unordered.events[0].time = 300;
+    auto crowded             = take;
+    crowded.events.assign(MaxEvents, take.events[1]);
+    if (!Encode(broken).empty() || !Encode(unordered).empty() || !Decode(Encode(crowded), decoded)
+        || decoded.events.size() != MaxEvents) {
+        return 20;
+    }
+    crowded.events.push_back(take.events[1]);
+    if (!Encode(crowded).empty()) {
+        return 21;
+    }
 }

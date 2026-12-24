@@ -45,6 +45,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerbot_sequence.h"
 #include "playerbot_patrol_takes.h"
 #include "playerbot_look_clips.h"
+#include "playerbot_aftermath_moments.h"
 #include "playerbot_tactical_memory.h"
 
 typedef struct nodeAttract_s {
@@ -668,6 +669,31 @@ struct BotPatrolTakeState {
     }
 };
 
+// Added in OPM
+//  Replaying what a human did once a fight is over
+struct BotAftermathState {
+    // One way to play a moment, in the order to try them
+    struct Attempt {
+        std::shared_ptr<BotAftermathMoment> moment;
+        float                               pivot    = 0.0f; // Added to the rotation
+        bool                                sameSpot = false;
+        bool                                recorded = false; // From the recorded position rather than from the bot
+    };
+
+    // Waiting to start, 0 when no fight just ended
+    int                  pendingAt = 0;
+    bool                 afterKill = false;
+    Vector               enemyPos  = vec_zero;
+    std::vector<Attempt> attempts;
+    size_t               nextAttempt = 0;
+    // Playing
+    bool playing   = false;
+    int  startTime = 0;
+    int  reloadAt  = 0; // 0 when there is nothing to reload
+
+    void reset() { *this = BotAftermathState(); }
+};
+
 struct BotPerceptionSnapshot {
     bool  attackActive;
     bool  curiousActive;
@@ -914,6 +940,7 @@ private:
     BotReactionState  m_reaction;
 
     BotPatrolTakeState m_patrolTake;
+    BotAftermathState  m_aftermath;
     BotSequencePlayback m_sequence;
     SafePtr<Weapon>         m_beforeSequenceGrenade;
     int                     m_sequenceGrenadeUntil = 0;
@@ -1044,6 +1071,21 @@ private:
     void        InterruptPatrolTake(const char *reason);
     bool        TryResumePatrolTake();
     void        AbandonPatrolTakeResume(const char *reason);
+    void        InterruptSequence(const char *reason);
+    void        FightEnded(bool kill);
+    void        RefreshAftermath();
+    bool        CanStartAftermath();
+    void        ListAftermathAttempts();
+    enum class RouteCheck {
+        Clear,
+        Blocked,
+        Deferred // No trace left for this frame
+    };
+    RouteCheck  CheckAftermathRoute(const std::vector<BotSequenceSample>& samples);
+    bool        StartAftermath(const BotAftermathState::Attempt& attempt, std::vector<BotSequenceSample> samples, bool still);
+    bool        AdvanceAftermathReload();
+    void        EndAftermath(BotSequenceResult result, const char *reason, bool interrupted);
+    bool        ContinueAfterAftermath();
     void        RestoreStance(void);
     float       BotRandom(void);
     float       BotRandom(float n);
@@ -1111,14 +1153,16 @@ public:
      *
      * @param live Whether enemies, damage and grenades end the playback. Otherwise the bot ignores them.
      * @param error Why it cannot be played.
+     * @param keepPatrolTake Whether the bot may still rejoin an interrupted patrol take afterwards.
      */
     bool PlaySequence(
         std::shared_ptr<const BotSequence> sequence,
         bool                               live,
         const BotSequenceCaller&           caller,
         str&                               error,
-        size_t                             startIndex = 0,
-        bool                               flow       = false
+        size_t                             startIndex     = 0,
+        bool                               flow           = false,
+        bool                               keepPatrolTake = false
     );
     void StopSequence(const char *reason);
     bool IsPlayingSequence(void) const;
@@ -1189,6 +1233,7 @@ public:
     BotPatrolTakes&       GetPatrolTakes();
     BotSequenceManager&   GetSequenceManager();
     BotLookClips&         GetLookClips();
+    BotAftermathMoments&  GetAftermathMoments();
 
     void Init();
     void Cleanup();
@@ -1201,6 +1246,7 @@ private:
     BotPatrolTakes       m_patrolTakes;
     BotSequenceManager   m_sequenceManager;
     BotLookClips         m_lookClips;
+    BotAftermathMoments  m_aftermathMoments;
     int                  m_nextTacticalRevalidateTime;
 };
 

@@ -105,7 +105,8 @@ void BotController::RefreshTeam()
     auto&      manager = botManager.getControllerManager();
     const auto mode    = CurrentMode();
     if (mode == Mode::Solo || (team != TEAM_ALLIES && team != TEAM_AXIS) || level.intermissiontime
-        || IsScriptControlled() || m_scriptControl.reloadRequested || m_sequence.IsActive()) {
+        || IsScriptControlled() || m_scriptControl.reloadRequested
+        || (m_sequence.IsActive() && !m_aftermath.playing)) {
         manager.LeaveTeam(slot);
         m_team            = {};
         m_team.lastReport = now;

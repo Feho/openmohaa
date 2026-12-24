@@ -29,6 +29,7 @@ struct BotSequence {
     str                            weapon;
     int                            interval = 0; // Server frame time when recording, for information
     std::vector<BotSequenceSample> samples;
+    std::vector<BotTakeEvent>      events; // In time order
 
     int    Duration() const;
     size_t SampleIndexAt(float time) const; // First sample at or after this time
@@ -226,6 +227,8 @@ public:
     void NoticeUsercmd(const Player *player, const usercmd_t& cmd);
 
     void NoticeGrenade(const Player *player, Weapon *weapon);
+    void NoticeShot(const Player *player, Weapon *weapon);
+    void NoticeKill(const Player *player, const Player *victim);
 
     void ProcessCommand(gentity_t *ent);
 
@@ -254,6 +257,8 @@ private:
         BotThrow          confirmedThrow = BotThrow::None;
         bool              tappedFire = false;
         int               lastHealth = 0;
+        str               firedWeapon; // Last weapon in a Weapon event
+        bool              reloading = false;
     };
 
     // A take recorded on its own, and where it goes on its map
@@ -279,6 +284,7 @@ private:
     void    FinishRecording(int index, const char *note);
     bool    AddSample(Recording& recording, const char    *& cancelReason);
 
+    static void AddEvent(Recording& recording, BotTakeEventKind kind, Weapon *weapon, const Vector& position);
     static void TrimIdle(BotSequence& sequence);
 
     bool FindSequenceFile(const char *name, str& foundName) const;

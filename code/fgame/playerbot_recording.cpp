@@ -5,7 +5,6 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <initializer_list>
 #include <limits>
 
 namespace BotRecording
@@ -16,7 +15,7 @@ namespace BotRecording
         constexpr size_t   HeaderSize = 24;
         constexpr size_t   SampleSize = 46;
         constexpr uint16_t Sequence   = 1;
-        constexpr uint16_t Metadata = 1, Participants = 2, Samples = 3, Throws = 4;
+        constexpr uint16_t Metadata = 1, Participants = 2, Samples = 3, Throws = 4, Events = 5;
 
         uint32_t Checksum(std::string_view bytes)
         {
@@ -44,7 +43,7 @@ namespace BotRecording
 
     } // namespace
 
-    std::string WriteContainer(uint16_t kind, std::initializer_list<OutputSection> sections)
+    std::string WriteContainer(uint16_t kind, const std::vector<OutputSection>& sections)
     {
         size_t total = HeaderSize;
         for (const auto& section : sections) {
@@ -110,15 +109,20 @@ namespace BotRecording
 
     namespace
     {
+        bool ValidWeapon(const std::string& weapon)
+        {
+            return weapon.size() <= 128
+                && std::all_of(
+                       weapon.begin(),
+                       weapon.end(),
+                       [](unsigned char c) { return c >= 32 && c < 127 && c != '"' && c != ';'; }
+                );
+        }
+
         bool Valid(const Take& take)
         {
             if (!ValidMap(take.map) || take.interval < 1 || take.interval > MaxGap
-                || (take.team != "ffa" && take.team != "axis" && take.team != "allies") || take.weapon.size() > 128
-                || !std::all_of(
-                    take.weapon.begin(),
-                    take.weapon.end(),
-                    [](unsigned char c) { return c >= 32 && c < 127 && c != '"' && c != ';'; }
-                )
+                || (take.team != "ffa" && take.team != "axis" && take.team != "allies") || !ValidWeapon(take.weapon)
                 || take.samples.size() < 2 || take.samples.size() > MaxSamples || take.samples.front().time != 0) {
                 return false;
             }
@@ -149,6 +153,16 @@ namespace BotRecording
                 }
                 prev = &s;
             }
+            if (take.events.size() > MaxEvents) {
+                return false;
+            }
+            int time = 0;
+            for (const auto& event : take.events) {
+                if (!ValidEvent(event) || event.time < time || event.time > take.samples.back().time) {
+                    return false;
+                }
+                time = event.time;
+            }
             return true;
         }
     } // namespace
@@ -167,12 +181,22 @@ namespace BotRecording
             );
     }
 
+    bool ValidEvent(const BotTakeEvent& event)
+    {
+        const auto bounded = [](float v)
+        {
+            return std::isfinite(v) && std::abs(v) <= 16384;
+        };
+        return event.kind <= BotTakeEventKind::Reload && event.time >= 0 && ValidWeapon(event.weapon)
+            && bounded(event.x) && bounded(event.y) && bounded(event.z);
+    }
+
     std::string Encode(const Take& take)
     {
         if (!Valid(take)) {
             return {};
         }
-        Writer meta, actors, samples;
+        Writer meta, actors, samples, throws, events;
         meta.Text(take.map);
         meta.Text(take.team);
         meta.Text(take.weapon);
@@ -200,31 +224,41 @@ namespace BotRecording
             samples.Put(s.pressed, 4);
             samples.Put(s.released, 4);
         }
-        const OutputSection metadata {Metadata, 1, meta}, participants {Participants, 1, actors};
-        const OutputSection track {Samples, static_cast<uint32_t>(take.samples.size()), samples};
-        // Keep v1 samples intact. Earlier readers skip this optional section.
+        const OutputSection        metadata {Metadata, 1, meta}, participants {Participants, 1, actors};
+        const OutputSection        track {Samples, static_cast<uint32_t>(take.samples.size()), samples};
+        std::vector<OutputSection> sections {metadata, participants, track};
+        // Keep v1 samples intact. Earlier readers skip these optional sections.
         if (std::any_of(
                 take.samples.begin(), take.samples.end(), [](const auto& s) { return s.grenade != BotThrow::None; }
             )) {
-            Writer throws;
             for (const auto& s : take.samples) {
                 throws.Put(static_cast<uint8_t>(s.grenade), 1);
             }
-            return WriteContainer(
-                Sequence,
-                {
-                    metadata, participants, track, {Throws, track.count, throws, true}
-            }
-            );
+            sections.push_back({Throws, track.count, throws, true});
         }
-        return WriteContainer(Sequence, {metadata, participants, track});
+        if (!take.events.empty()) {
+            for (const auto& event : take.events) {
+                events.Put(static_cast<uint8_t>(event.kind), 1);
+                events.Put(event.time, 4);
+                events.Text(event.weapon);
+                events.Float(event.x);
+                events.Float(event.y);
+                events.Float(event.z);
+            }
+            sections.push_back({Events, static_cast<uint32_t>(take.events.size()), events, true});
+        }
+        return WriteContainer(Sequence, sections);
     }
 
     bool Decode(std::string_view bytes, Take& result)
     {
         Sections sections {};
         if (!OpenContainer(
-                bytes, Sequence, (1 << Metadata) | (1 << Participants) | (1 << Samples), sections, 1 << Throws
+                bytes,
+                Sequence,
+                (1 << Metadata) | (1 << Participants) | (1 << Samples),
+                sections,
+                (1 << Throws) | (1 << Events)
             )) {
             return false;
         }
@@ -283,6 +317,24 @@ namespace BotRecording
             }
             for (size_t i = 0; i < records.count; ++i) {
                 take.samples[i].grenade = static_cast<BotThrow>(throws.bytes[i]);
+            }
+        }
+        if (sections[Events].bytes.data()) {
+            Reader events {sections[Events].bytes};
+            if (sections[Events].count > MaxEvents) {
+                return false;
+            }
+            take.events.resize(sections[Events].count);
+            for (auto& event : take.events) {
+                event.kind   = static_cast<BotTakeEventKind>(events.Get(1));
+                event.time   = static_cast<int>(events.Get(4));
+                event.weapon = events.Text();
+                event.x      = events.Float();
+                event.y      = events.Float();
+                event.z      = events.Float();
+            }
+            if (!events.Done()) {
+                return false;
             }
         }
         if (!samples.Done() || !Valid(take)) {
