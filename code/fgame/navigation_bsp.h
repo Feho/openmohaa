@@ -384,6 +384,7 @@ private:
     void GenerateSideTriangles(navModel_t& model, const cbrush_t& brush, cbrushside_t& side);
     void GenerateBrushTriangles(navModel_t& model, const Container<cplane_t>& planes, cbrush_t& brush);
     void GenerateVerticesFromHull(bspMap_c& inBspMap, const Container<cshader_t>& shaders);
+    void AddWalkableSubmodels(const gameLump_c& entities);
     void RenderSurfaceGrid(const surfaceGrid_t *grid, navSurface_t& outSurface);
     void ParseMesh(
         const dsurface_t *ds, const drawVert_t *verts, const Container<cshader_t>& shaders, navSurface_t& outSurface

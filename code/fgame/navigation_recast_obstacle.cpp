@@ -29,10 +29,93 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "navigation_recast_helpers.h"
 #include "entity.h"
 #include "trigger.h"
+#include "mover.h"
+#include "../script/scriptvariable.h"
 
 #include "DetourNavMeshQuery.h"
 
 NavigationObstacleMap navigationObstacleMap;
+
+// Minimum size of 100 units (sphere)
+// So objects like barrels that the bot can get around are ignored.
+static constexpr float MIN_OBSTACLE_RADIUS = 100;
+
+/*
+============
+IsWalkableBrushEntity
+
+Added in OPM
+Walkable brush models are floors in the navigation mesh, not obstacles.
+============
+*/
+static bool IsWalkableBrushEntity(const gentity_t *ent)
+{
+    ScriptVariable *walkable;
+
+    if (!ent->r.bmodel || !ent->entity->vars) {
+        return false;
+    }
+
+    walkable = ent->entity->vars->GetVariable("walkable");
+    return walkable && walkable->booleanValue();
+}
+
+/*
+============
+G_IsNavigationBrushEntity
+
+Added in OPM
+This doesn't depend on whether the entity is currently solid:
+walls can be made solid, or be replaced by ruins, later in the game.
+============
+*/
+bool G_IsNavigationBrushEntity(const gentity_t *ent)
+{
+    if (!ent->inuse || !ent->entity || !ent->r.bmodel || ent->s.modelindex < 1) {
+        return false;
+    }
+
+    // Script objects are movers, which derive from triggers
+    if (ent->entity->isSubclassOf(Trigger) && !ent->entity->isSubclassOf(Mover)) {
+        return false;
+    }
+
+    if (ent->entity->IsSubclassOfDoor() || IsWalkableBrushEntity(ent)) {
+        return false;
+    }
+
+    const Vector size = Vector(ent->r.absmax) - Vector(ent->r.absmin);
+    return (size * 0.5).lengthXYSquared() >= Square(MIN_OBSTACLE_RADIUS);
+}
+
+/*
+============
+G_NavigationBrushEntityBlocks
+
+Added in OPM
+============
+*/
+bool G_NavigationBrushEntityBlocks(gentity_t *ent, const Vector& position)
+{
+    return G_NavigationBrushEntityBlocks(ent, position, position);
+}
+
+bool G_NavigationBrushEntityBlocks(gentity_t *ent, const Vector& from, const Vector& to)
+{
+    // Anything below the step height can be climbed
+    const Vector mins(MINS_X, MINS_Y, STEPSIZE);
+    const Vector maxs(MAXS_X, MAXS_Y, MAXS_Z);
+    const int    contents = ent->r.contents;
+    trace_t      trace;
+
+    // Non-solid entities have no contents, but their brushes still do.
+    // Some brushes are invisible barriers that only stop players.
+    ent->r.contents = -1;
+    gi.ClipToEntity(&trace, from, mins, maxs, to, ent->s.number, MASK_PLAYERSOLID);
+    ent->r.contents = contents;
+
+    return trace.startsolid || trace.allsolid || trace.fraction < 1;
+}
 
 /**
  * @brief Iterate through polys and set flags
@@ -103,7 +186,11 @@ public:
             Vector      centroid;
             const float radiusSqr = getPolySizeSqr(tile, polys[i], centroid);
 
-            if (radiusSqr > maxRadiusSqr) {
+            // Added in OPM
+            //  These polygons follow the walls, so test them whatever their size
+            const bool isBrushArea = polys[i]->getArea() == RECAST_AREA_BRUSH_ENTITY;
+
+            if (radiusSqr > maxRadiusSqr && !isBrushArea) {
                 continue;
             }
 
@@ -111,7 +198,11 @@ public:
             // This is because we don't keep history of collision when releasing
             tiles.polysRef[tileNum][polyNum]++;
 
-            if (complexEntityNum != -1) {
+            if (complexEntityNum != -1 && isBrushArea) {
+                if (!G_NavigationBrushEntityBlocks(&g_entities[complexEntityNum], centroid)) {
+                    continue;
+                }
+            } else if (complexEntityNum != -1) {
                 trace_t trace;
                 Vector  mins(MINS_X * 0.75, MINS_Y * 0.75, MINS_Z);
                 Vector  maxs(MAXS_X * 0.75, MAXS_Y * 0.75, MAXS_Z);
@@ -151,7 +242,7 @@ public:
             Vector      centroid;
             const float radiusSqr = getPolySizeSqr(tile, polys[i], centroid);
 
-            if (radiusSqr > maxRadiusSqr) {
+            if (radiusSqr > maxRadiusSqr && polys[i]->getArea() != RECAST_AREA_BRUSH_ENTITY) {
                 continue;
             }
 
@@ -390,6 +481,12 @@ bool NavigationObstacleMap::IsValidEntity(gentity_t *ent) const
         return false;
     }
 
+    // Added in OPM
+    //  Walkable brush models are floors in the navigation mesh, not obstacles.
+    if (IsWalkableBrushEntity(ent)) {
+        return false;
+    }
+
     // Ignore doors as they can be interacted
     if (ent->entity->IsSubclassOfDoor()) {
         return false;
@@ -492,9 +589,7 @@ void NavigationObstacleMap::EngagePolysAt(gentity_t *ent, const Vector& min, con
     halfExtents = size * 0.5;
 
     radiusSqr = halfExtents.lengthXYSquared();
-    // Minimum size of 100 units (sphere)
-    // So objects like barrels that the bot can get around are ignored.
-    if (radiusSqr < Square(100)) {
+    if (radiusSqr < Square(MIN_OBSTACLE_RADIUS)) {
         return;
     }
 
@@ -524,7 +619,7 @@ void NavigationObstacleMap::ReleasePolysAt(gentity_t *ent, const Vector& min, co
     halfExtents = size * 0.5;
 
     radiusSqr = halfExtents.lengthXYSquared();
-    if (radiusSqr < Square(100)) {
+    if (radiusSqr < Square(MIN_OBSTACLE_RADIUS)) {
         return;
     }
 

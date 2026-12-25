@@ -539,6 +539,81 @@ void NavigationBSP::GenerateVerticesFromHull(bspMap_c& inBspMap, const Container
 
 /*
 ============
+NavigationBSP::AddWalkableSubmodels
+
+Added in OPM
+Brush entities that the mapper marked with "#walkable" are floors (the bridge in m5l3),
+so they are part of the world mesh, at their initial position.
+============
+*/
+void NavigationBSP::AddWalkableSubmodels(const gameLump_c& entities)
+{
+    if (!entities.buffer || entities.length <= 0) {
+        return;
+    }
+
+    // The lump isn't guaranteed to be null-terminated
+    const str text((const char *)entities.buffer, entities.length);
+    char     *data = const_cast<char *>(text.c_str());
+
+    while (true) {
+        const char *token = COM_Parse(&data);
+        if (!data || token[0] != '{') {
+            break;
+        }
+
+        int    modelNum = 0;
+        bool   walkable = false;
+        bool   rotated  = false;
+        Vector origin;
+
+        while (true) {
+            token = COM_Parse(&data);
+            if (!data || token[0] == '}') {
+                break;
+            }
+
+            const str key = token;
+            token         = COM_Parse(&data);
+            if (!data) {
+                break;
+            }
+
+            if (!key.icmp("model")) {
+                modelNum = token[0] == '*' ? atoi(token + 1) : 0;
+            } else if (!key.icmp("#walkable")) {
+                walkable = atoi(token) != 0;
+            } else if (!key.icmp("origin")) {
+                origin = Vector(token);
+            } else if (!key.icmp("angle") || !key.icmp("angles")) {
+                rotated = true;
+            }
+        }
+
+        if (!walkable || rotated || modelNum < 1 || modelNum > navMap.GetNumSubmodels()) {
+            continue;
+        }
+
+        const navModel_t& submodel = navMap.GetSubmodel(modelNum - 1);
+        for (int i = 1; i <= submodel.surfaces.NumObjects(); i++) {
+            const navSurface_t&      in       = submodel.surfaces.ObjectAt(i);
+            Container<navSurface_t>& surfaces = navMap.GetWorldMap().surfaces;
+            navSurface_t&            out      = surfaces.ObjectAt(surfaces.AddObject({}));
+
+            for (int j = 1; j <= in.vertices.NumObjects(); j++) {
+                out.AddVertice(in.vertices.ObjectAt(j).xyz + origin);
+            }
+            for (int j = 1; j <= in.indices.NumObjects(); j++) {
+                out.AddIndex(in.indices.ObjectAt(j));
+            }
+        }
+
+        gi.Printf("Walkable submodel *%d added to the navigation mesh\n", modelNum);
+    }
+}
+
+/*
+============
 NavigationBSP::RenderSurfaceGrid
 ============
 */
@@ -1073,6 +1148,7 @@ void NavigationBSP::ProcessBSPForNavigation(const char *mapname)
     //
 
     GenerateVerticesFromHull(bspMap, shaders);
+    AddWalkableSubmodels(bspMap.LoadLump(LUMP_ENTITIES));
 
     //
     // Render the whole map terrain

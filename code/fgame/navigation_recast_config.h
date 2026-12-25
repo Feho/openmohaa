@@ -52,3 +52,8 @@ namespace NavigationMapConfiguration
 // Polyflags
 static constexpr unsigned int RECAST_POLYFLAG_WALKABLE = (1 << 0);
 static constexpr unsigned int RECAST_POLYFLAG_BUSY     = (1 << 1);
+
+// Added in OPM
+//  Floor that a brush entity occupies at map start. It gets its own polygons,
+//  so the obstacle map can close and open them exactly along the walls.
+static constexpr unsigned char RECAST_AREA_BRUSH_ENTITY = 62;

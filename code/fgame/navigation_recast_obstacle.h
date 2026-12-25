@@ -106,4 +106,11 @@ private:
     NavigationObstacleTiles     tiles;
 };
 
+/// Whether the floor must be split along the walls of this brush entity
+bool G_IsNavigationBrushEntity(const gentity_t *ent);
+/// Whether a player standing at the specified position would be inside the brush entity
+bool G_NavigationBrushEntityBlocks(gentity_t *ent, const Vector& position);
+/// Whether a player moving between the specified positions would hit the brush entity
+bool G_NavigationBrushEntityBlocks(gentity_t *ent, const Vector& from, const Vector& to);
+
 extern NavigationObstacleMap navigationObstacleMap;

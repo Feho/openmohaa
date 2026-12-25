@@ -3,6 +3,7 @@
 #include "playerbot_patrol_takes.h"
 #include "playerbot.h"
 #include "gamecvars.h"
+#include "navigation_recast_obstacle.h"
 
 #include <algorithm>
 
@@ -13,6 +14,10 @@ static constexpr int BOT_PATROL_TAKE_INTERRUPTED_REST_MS = 15000;
 static constexpr float BOT_PATROL_TAKE_MIN_TRAVEL = 256.0f;
 // Failures in a row that drop a take until the next map load
 static constexpr int BOT_PATROL_TAKE_MAX_FAILURES = 3;
+// How long a track is known to be open or closed
+static constexpr int BOT_PATROL_TAKE_CLOSED_CHECK_MS = 2000;
+// Length of the straight moves a track is checked with
+static constexpr float BOT_PATROL_TAKE_CLOSED_CHECK_STEP = 32.0f;
 
 void BotPatrolTakes::Cleanup()
 {
@@ -79,6 +84,57 @@ void BotPatrolTakes::Add(const std::shared_ptr<const BotSequence>& file)
     }
 }
 
+int BotPatrolTakes::LastClosedSample(Entry& entry)
+{
+    if (entry.closedCheckTime >= 0 && level.inttime < entry.closedCheckTime + BOT_PATROL_TAKE_CLOSED_CHECK_MS) {
+        return entry.lastClosedSample;
+    }
+
+    const auto& samples = entry.take->samples;
+
+    entry.closedCheckTime  = level.inttime;
+    entry.lastClosedSample = -1;
+
+    Vector mins, maxs;
+    ClearBounds(mins, maxs);
+    for (const BotSequenceSample& sample : samples) {
+        AddPointToBounds(sample.origin, mins, maxs);
+    }
+    mins += Vector(MINS_X, MINS_Y, MINS_Z);
+    maxs += Vector(MAXS_X, MAXS_Y, MAXS_Z);
+
+    std::vector<gentity_t *> closed;
+    for (gentity_t *ent = active_edicts.next; ent != &active_edicts; ent = ent->next) {
+        if (ent->solid == SOLID_BSP && (ent->r.contents & MASK_PLAYERSOLID) && G_IsNavigationBrushEntity(ent)
+            && BoundsIntersect(mins, maxs, ent->r.absmin, ent->r.absmax)) {
+            closed.push_back(ent);
+        }
+    }
+
+    if (closed.empty()) {
+        return entry.lastClosedSample;
+    }
+
+    // From the end, as only the last crossing matters
+    size_t to = samples.size() - 1;
+    for (size_t from = to; from-- > 0;) {
+        if (from > 0
+            && (samples[to].origin - samples[from].origin).lengthSquared() < Square(BOT_PATROL_TAKE_CLOSED_CHECK_STEP)) {
+            continue;
+        }
+
+        for (gentity_t *ent : closed) {
+            if (G_NavigationBrushEntityBlocks(ent, samples[from].origin, samples[to].origin)) {
+                entry.lastClosedSample = (int)to;
+                return entry.lastClosedSample;
+            }
+        }
+        to = from;
+    }
+
+    return entry.lastClosedSample;
+}
+
 void BotPatrolTakes::ScoreEntries(
     const BotPatrol::EntryPose&       bot,
     const char                       *team,
@@ -92,7 +148,7 @@ void BotPatrolTakes::ScoreEntries(
     Refresh();
 
     for (size_t i = 0; i < m_entries.size(); i++) {
-        const Entry& entry = m_entries[i];
+        Entry& entry = m_entries[i];
 
         if (entry.dropped || entry.occupantEntNum >= 0 || level.inttime < entry.restUntil || entry.take->team != team) {
             continue;
@@ -106,7 +162,7 @@ void BotPatrolTakes::ScoreEntries(
         float               best = std::numeric_limits<float>::infinity();
         for (const BotPatrol::EntryPoint& point : entry.points) {
             const float cost = BotPatrol::EntryCost(bot, point, maxDist);
-            if (cost < best) {
+            if (cost < best && (int)point.sample > LastClosedSample(entry)) {
                 best         = cost;
                 choice.entry = point;
             }

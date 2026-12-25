@@ -100,9 +100,13 @@ private:
         int                                timesChained     = 0; // Begun right after another take
         int                                timesMidway      = 0; // Begun after the first sample
         bool                               dropped          = false;
+        int                                lastClosedSample = -1; // The track is open after this one
+        int                                closedCheckTime  = -1; // level.inttime
     };
 
     void Refresh();
+    // Barriers and walls that scripts move, close or destroy can cut a track recorded without them
+    static int LastClosedSample(Entry& entry);
     void Add(const std::shared_ptr<const BotSequence>& file);
     void ScoreEntries(
         const BotPatrol::EntryPose&       bot,

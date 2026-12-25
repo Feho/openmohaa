@@ -51,12 +51,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "gamecvars.h"
 
 static const unsigned int NAVMESH_CACHE_MAGIC   = 0x564E4D4F; // 'OMNV'
-static const unsigned int NAVMESH_CACHE_VERSION = 1;
+static const unsigned int NAVMESH_CACHE_VERSION = 4; // 2: walkable submodels, 3-4: brush entity areas
 
 struct NavMeshCacheHeader {
     unsigned int    magic;
     unsigned int    version;
     int             numTiles;
+    unsigned int    brushEntitiesHash;
     dtNavMeshParams params;
 };
 
@@ -78,6 +79,96 @@ protected:
         gi.DPrintf("Recast (category %d): %s\n", (int)category, msg);
     }
 };
+
+/*
+============
+MarkBrushEntityAreas
+
+Added in OPM
+The world mesh doesn't include brush entities. Give the floor they occupy a different
+area, so that polygons are split along their walls instead of going through them.
+============
+*/
+static void MarkBrushEntityAreas(rcCompactHeightfield& chf)
+{
+    for (gentity_t *ent = active_edicts.next; ent != &active_edicts; ent = ent->next) {
+        if (!G_IsNavigationBrushEntity(ent)) {
+            continue;
+        }
+
+        // Game Y is the opposite of Recast Z
+        const int minX = Q_max(0, (int)floorf((ent->r.absmin[0] + MINS_X - chf.bmin[0]) / chf.cs));
+        const int maxX = Q_min(chf.width - 1, (int)ceilf((ent->r.absmax[0] + MAXS_X - chf.bmin[0]) / chf.cs));
+        const int minZ = Q_max(0, (int)floorf((-ent->r.absmax[1] + MINS_Y - chf.bmin[2]) / chf.cs));
+        const int maxZ = Q_min(chf.height - 1, (int)ceilf((-ent->r.absmin[1] + MAXS_Y - chf.bmin[2]) / chf.cs));
+
+        for (int z = minZ; z <= maxZ; z++) {
+            for (int x = minX; x <= maxX; x++) {
+                const rcCompactCell& cell = chf.cells[x + z * chf.width];
+
+                for (unsigned int i = cell.index; i < cell.index + cell.count; i++) {
+                    if (chf.areas[i] != RC_WALKABLE_AREA) {
+                        continue;
+                    }
+
+                    const Vector recastPos(
+                        chf.bmin[0] + (x + 0.5f) * chf.cs,
+                        chf.bmin[1] + chf.spans[i].y * chf.ch,
+                        chf.bmin[2] + (z + 0.5f) * chf.cs
+                    );
+                    Vector position;
+                    ConvertRecastToGameCoord(recastPos, position);
+
+                    if (position[2] > ent->r.absmax[2] || position[2] + MAXS_Z < ent->r.absmin[2]) {
+                        continue;
+                    }
+
+                    if (G_NavigationBrushEntityBlocks(ent, position)) {
+                        chf.areas[i] = RECAST_AREA_BRUSH_ENTITY;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/*
+============
+HashBrushEntities
+
+Added in OPM
+Scripts can add brush entities, so the cached mesh is only valid for the same ones.
+============
+*/
+static unsigned int HashBrushEntities()
+{
+    // The order of entities doesn't matter
+    unsigned int total = 0;
+
+    for (gentity_t *ent = active_edicts.next; ent != &active_edicts; ent = ent->next) {
+        if (!G_IsNavigationBrushEntity(ent)) {
+            continue;
+        }
+
+        const int values[7] = {
+            ent->s.modelindex,
+            (int)floorf(ent->s.origin[0] + 0.5f),
+            (int)floorf(ent->s.origin[1] + 0.5f),
+            (int)floorf(ent->s.origin[2] + 0.5f),
+            (int)floorf(ent->r.currentAngles[0] + 0.5f),
+            (int)floorf(ent->r.currentAngles[1] + 0.5f),
+            (int)floorf(ent->r.currentAngles[2] + 0.5f),
+        };
+
+        unsigned int hash = 2166136261u;
+        for (const int value : values) {
+            hash = (hash ^ (unsigned int)value) * 16777619u;
+        }
+        total += hash;
+    }
+
+    return total;
+}
 
 /*
 ============
@@ -375,6 +466,9 @@ void NavigationMap::GeneratePolyMesh(
 
     rcErodeWalkableArea(&buildContext, walkableRadius, *compactedHeightfield);
 
+    // Added in OPM
+    MarkBrushEntityAreas(*compactedHeightfield);
+
     rcBuildDistanceField(&buildContext, *compactedHeightfield);
     rcBuildRegions(
         &buildContext,
@@ -524,7 +618,7 @@ void NavigationMap::BuildRecastMesh(
 
     // Update poly flags from areas.
     for (int i = 0; i < polyMesh->npolys; ++i) {
-        if (polyMesh->areas[i] == RC_WALKABLE_AREA) {
+        if (polyMesh->areas[i] == RC_WALKABLE_AREA || polyMesh->areas[i] == RECAST_AREA_BRUSH_ENTITY) {
             polyMesh->flags[i] = RECAST_POLYFLAG_WALKABLE;
         }
     }
@@ -898,7 +992,8 @@ bool NavigationMap::LoadNavigationCache(const char *mapname)
     }
 
     gi.FS_Read(&header, sizeof(header), handle);
-    if (header.magic != NAVMESH_CACHE_MAGIC || header.version != NAVMESH_CACHE_VERSION) {
+    if (header.magic != NAVMESH_CACHE_MAGIC || header.version != NAVMESH_CACHE_VERSION
+        || header.brushEntitiesHash != HashBrushEntities()) {
         gi.FS_FCloseFile(handle);
         return false;
     }
@@ -984,6 +1079,7 @@ void NavigationMap::SaveNavigationCache(const char *mapname) const
     header.magic    = NAVMESH_CACHE_MAGIC;
     header.version  = NAVMESH_CACHE_VERSION;
     header.numTiles = numTiles;
+    header.brushEntitiesHash = HashBrushEntities();
     memcpy(&header.params, navMeshDt->getParams(), sizeof(dtNavMeshParams));
     gi.FS_Write(&header, sizeof(header), handle);
 
