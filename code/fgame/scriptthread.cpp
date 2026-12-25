@@ -1093,6 +1093,14 @@ Event EV_ScriptThread_StopTeamRespawn // Added in 2.30
      "team",
      "Stops a team (anerican, german, both) from spawning in non-wave deathmatches"
 );
+Event EV_ScriptThread_StartTeamRespawn // Added in OPM
+(
+    "startteamrespawn",
+     EV_DEFAULT,
+     "s",
+     "team",
+     "Lets a team (american, german, both) spawn again after stopteamrespawn"
+);
 Event EV_ScriptThread_GetBoundKey1
 (
     "getboundkey1",
@@ -2252,6 +2260,7 @@ CLASS_DECLARATION(Listener, ScriptThread, NULL) {
     {&EV_ScriptThread_Earthquake,              &ScriptThread::EventEarthquake         },
     {&EV_ScriptThread_TeamWin,                 &ScriptThread::EventTeamWin            },
     {&EV_ScriptThread_StopTeamRespawn,         &ScriptThread::EventStopTeamRespawn    },
+    {&EV_ScriptThread_StartTeamRespawn,        &ScriptThread::EventStartTeamRespawn   },
     {&EV_ScriptThread_GetBoundKey1,            &ScriptThread::EventGetBoundKey1       },
     {&EV_ScriptThread_GetBoundKey2,            &ScriptThread::EventGetBoundKey2       },
     {&EV_ScriptThread_LocConvertString,        &ScriptThread::EventLocConvertString   },
@@ -4403,6 +4412,26 @@ void ScriptThread::EventStopTeamRespawn(Event *ev)
         break;
     default:
         ScriptError("stopteamrespawn must belong to 'american' or 'german' or 'both'");
+        break;
+    }
+}
+
+void ScriptThread::EventStartTeamRespawn(Event *ev)
+{
+    const_str team = ev->GetConstString(1);
+    switch (team) {
+    case STRING_GERMAN:
+        dmManager.StartTeamRespawn(CONTROLLER_AXIS);
+        break;
+    case STRING_AMERICAN:
+        dmManager.StartTeamRespawn(CONTROLLER_ALLIES);
+        break;
+    case STRING_BOTH:
+        dmManager.StartTeamRespawn(CONTROLLER_AXIS);
+        dmManager.StartTeamRespawn(CONTROLLER_ALLIES);
+        break;
+    default:
+        ScriptError("startteamrespawn must belong to 'american' or 'german' or 'both'");
         break;
     }
 }

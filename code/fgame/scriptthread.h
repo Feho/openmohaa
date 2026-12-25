@@ -177,6 +177,7 @@ protected:
     void EventLevelTransition(Event *ev);
     void EventMissionTransition(Event *ev);
     void EventStopTeamRespawn(Event *ev); // Added in 2.30
+    void EventStartTeamRespawn(Event *ev); // Added in OPM
     void EventEarthquake(Event *ev);
     void EventTeamWin(Event *ev);
     void EventGetBoundKey1(Event *ev);

@@ -1804,6 +1804,17 @@ void DM_Manager::StopTeamRespawn(eController controller)
     }
 }
 
+// Added in OPM
+//  Undoes StopTeamRespawn, for modes that give a team reinforcements.
+void DM_Manager::StartTeamRespawn(eController controller)
+{
+    if (controller == CONTROLLER_ALLIES) {
+        m_bAllowAlliedRespawn = true;
+    } else if (controller == CONTROLLER_AXIS) {
+        m_bAllowAxisRespawn = true;
+    }
+}
+
 bool DM_Manager::AllowTeamRespawn(int teamnum) const
 {
     if (teamnum == TEAM_ALLIES) {

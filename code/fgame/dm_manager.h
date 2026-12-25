@@ -254,6 +254,7 @@ public:
 
     float GetMatchStartTime(void);
     void  StopTeamRespawn(eController controller);
+    void  StartTeamRespawn(eController controller); // Added in OPM
     bool  AllowTeamRespawn(int teamnum) const;
     int   GetTeamSpawnTimeLeft() const;
 
