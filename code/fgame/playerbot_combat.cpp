@@ -523,14 +523,146 @@ Vector BotController::ProbeLOSPosition(BotTactics::Search& search)
     return vec_zero;
 }
 
+bool BotController::CanSuppress(Weapon *weapon, float clipFraction) const
+{
+    // Bullets may stop at the cover the enemy went behind, not at an obstacle closer to the bot
+    static constexpr float BOT_SUPPRESS_MISS_DIST  = 128.0f;
+    static constexpr float BOT_SUPPRESS_MISS_RANGE = 0.4f;
+    // Room around the line of fire for the spread, and for an ally that moves
+    static constexpr float BOT_SUPPRESS_ALLY_DIST   = 48.0f;
+    static constexpr float BOT_SUPPRESS_ALLY_SPREAD = 0.06f;
+
+    if (!weapon || weapon->IsSemiAuto() || !(weapon->GetWeaponClass() & (WEAPON_CLASS_SMG | WEAPON_CLASS_MG))
+        || (weapon->GetState() != WEAPON_READY && weapon->GetState() != WEAPON_FIRING)
+        || controlledEnt->GetNewActiveWeapon() || controlledEnt->GetLadder() || !controlledEnt->groundentity
+        || m_scriptControl.reloadRequested || !weapon->HasAmmoInClip(FIRE_PRIMARY)
+        || weapon->ClipAmmo(FIRE_PRIMARY) < weapon->GetClipSize(FIRE_PRIMARY) * clipFraction) {
+        return false;
+    }
+
+    const Vector eye   = controlledEnt->EyePosition();
+    Vector       dir   = m_enemy.lastAim - eye;
+    const float  range = VectorNormalize(dir);
+    if (range < BotTactics::Suppression::MinRange || range > BotTactics::Suppression::MaxRange) {
+        return false;
+    }
+
+    if (g_gametype->integer >= GT_TEAM) {
+        for (int i = 1; i <= SentientList.NumObjects(); i++) {
+            Sentient *sent = SentientList.ObjectAt(i);
+            if (sent == controlledEnt || !sent->IsSubclassOfPlayer() || sent->IsDead()
+                || static_cast<Player *>(sent)->IsSpectator()
+                || static_cast<Player *>(sent)->GetTeam() != controlledEnt->GetTeam()) {
+                continue;
+            }
+            const Vector offset = sent->centroid - eye;
+            const float  along  = DotProduct(offset, dir);
+            if (along > 0 && (offset - dir * along).length() < BOT_SUPPRESS_ALLY_DIST + along * BOT_SUPPRESS_ALLY_SPREAD) {
+                return false;
+            }
+        }
+    }
+
+    // Static geometry only. A hidden player on the line must not influence the choice.
+    const auto hit = BotSpatial::Trace(
+        eye, vec_zero, vec_zero, m_enemy.lastAim, controlledEnt, MASK_SOLID & ~CONTENTS_BODY, qfalse, "BotSuppress"
+    );
+    return !hit.startsolid && (1.0f - hit.fraction) * range <= Q_max(BOT_SUPPRESS_MISS_DIST, range * BOT_SUPPRESS_MISS_RANGE);
+}
+
+// Fire bursts where the enemy went out of sight, in place, before searching for it. Returns whether the bot does.
+bool BotController::AdvanceSuppression(BotCombatIntent& intent, Weapon *weapon)
+{
+    using BotTactics::Suppression;
+    static constexpr float BOT_SUPPRESS_SPREAD    = 24.0f;
+    static constexpr float BOT_SUPPRESS_MAX_ANGLE = 4.0f;
+
+    auto&     suppression = m_combat.suppression;
+    const int now         = level.inttime;
+
+    if (!suppression.Active()) {
+        if (!suppression.ShouldDecide(now, m_combat.lastSeenTime)) {
+            return false;
+        }
+        suppression.Decide(m_combat.lastSeenTime);
+
+        const bool machineGun = weapon && (weapon->GetWeaponClass() & WEAPON_CLASS_MG);
+        if (BotRandom() >= Suppression::Chance(g_bot_suppress_chance->value, m_style.caution, machineGun)
+            || m_combat.search.viaCover || m_combat.search.action == BotTactics::Action::Relocate
+            || !CanSuppress(weapon, Suppression::StartClip)) {
+            return false;
+        }
+
+        suppression.Begin(now, BotRandom());
+        // The search starts over afterwards
+        botManager.getControllerManager().roles.Leave(controlledEnt->entnum);
+        m_combat.search = {};
+        if (g_bot_debug_reaction->integer) {
+            gi.Printf(
+                "BOT %d suppresses for %d ms, range %.0f, clip %d\n",
+                controlledEnt->entnum,
+                suppression.until - now,
+                (m_enemy.lastAim - controlledEnt->EyePosition()).length(),
+                weapon->ClipAmmo(FIRE_PRIMARY)
+            );
+        }
+    }
+
+    const bool hurt = m_reaction.damageTime >= suppression.startAt;
+    if (now >= suppression.until || hurt || !CanSuppress(weapon, Suppression::KeepClip)) {
+        if (g_bot_debug_reaction->integer) {
+            gi.Printf(
+                "BOT %d ends suppression after %d ms%s, clip %d\n",
+                controlledEnt->entnum,
+                now - suppression.startAt,
+                now >= suppression.until ? "" : hurt ? ", hurt" : ", blocked or low on ammo",
+                weapon ? weapon->ClipAmmo(FIRE_PRIMARY) : 0
+            );
+        }
+        suppression.End(now);
+        return false;
+    }
+
+    const bool wasFiring = suppression.firing;
+    const bool firing    = suppression.Advance(now, BotRandom());
+    if (firing && !wasFiring) {
+        // Each burst goes to a slightly different place
+        m_combat.suppressionOffset =
+            Vector(G_CRandom(BOT_SUPPRESS_SPREAD), G_CRandom(BOT_SUPPRESS_SPREAD), G_CRandom(BOT_SUPPRESS_SPREAD * 0.5f));
+    }
+
+    m_combat.attackTime    = now + 500;
+    intent.moveClearReason = BotMoveClearReason::CombatStop;
+    intent.run             = false;
+    intent.aimType         = BotAimDirective::AimAtPoint;
+    intent.aimTarget       = m_enemy.lastAim + m_combat.suppressionOffset;
+
+    const Vector angles = (intent.aimTarget - controlledEnt->EyePosition()).toAngles();
+    const Vector view   = controlledEnt->GetViewAngles();
+    if (firing && weapon->GetMaxFireMovement() < 1
+        && controlledEnt->velocity.length() / sv_runspeed->value > weapon->GetMaxFireMovementMult()) {
+        return true; // Still slowing down
+    }
+    if (firing && !m_scriptControl.hasLookTarget
+        && BotLearn::Aligned(
+            view[YAW] - angles[YAW], view[PITCH] - angles[PITCH], BOT_SUPPRESS_MAX_ANGLE, BOT_SUPPRESS_MAX_ANGLE, 1
+        )) {
+        intent.attackLeft          = BotButtonAction::Hold;
+        intent.updatedLastFireTime = true;
+    }
+    return true;
+}
+
 void BotController::AdvanceSearch(BotCombatIntent& intent)
 {
     using BotTactics::Action;
     auto&        search       = m_combat.search;
     const int    now          = level.inttime;
     const Vector origin       = controlledEnt->origin;
-    const int    age          = now - m_combat.lastSeenTime;
-    m_combat.attackTime       = m_combat.lastSeenTime + BotTactics::Search::Lifetime;
+    // Time spent on suppression does not shorten the search
+    const int    lostAt       = m_combat.lastSeenTime + m_combat.suppression.Spent(m_combat.lastSeenTime);
+    const int    age          = now - lostAt;
+    m_combat.attackTime       = lostAt + BotTactics::Search::Lifetime;
     intent.aimType            = BotAimDirective::AimAtPoint;
     intent.aimTarget          = m_enemy.lastAim;
     bool         resume       = false;
@@ -800,6 +932,9 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
     const bool validFocus = snapshot.attackActive && m_enemy.enemy && IsValidEnemy(m_enemy.enemy);
     if (!permit || !validFocus || !m_enemy.visible) {
         m_combat.pendingSwitch = {};
+    }
+    if (!permit || !validFocus || m_enemy.visible) {
+        m_combat.suppression.End(level.inttime);
     }
     if (!permit || !validFocus) {
         if (m_combat.search.action != BotTactics::Action::None) {
@@ -1103,7 +1238,7 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             if (AdvancePosture(BotLearn::Phase::Lost)) {
                 intent.leanDir = m_posture.Lean();
             }
-            if (permit) {
+            if (permit && !AdvanceSuppression(intent, pWeap)) {
                 AdvanceSearch(intent);
             }
             return intent;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 namespace BotTactics
 {
     enum class Action {
@@ -138,6 +140,73 @@ namespace BotTactics
             } else if (distance <= best - 24) {
                 Issued(now, distance);
             }
+        }
+    };
+
+    // Bursts at the place where an enemy went out of sight. Decided once per lost sighting,
+    // from what the bot remembers only. All random01 values go from 0 to 1.
+    struct Suppression {
+        static constexpr int   Delay     = 250;  // Out of sight for that long before deciding
+        static constexpr int   DecideFor = 1000; // Too late to start after that
+        static constexpr int   Cooldown  = 5000;
+        static constexpr float MinRange  = 300.f;
+        static constexpr float MaxRange  = 2000.f;
+        static constexpr float StartClip = .4f; // Fraction of the clip needed to start
+        static constexpr float KeepClip  = .2f; // Fraction kept in case the enemy comes back
+
+        int  contact = -1; // Time of the lost sighting that was decided
+        int  startAt = 0, until = 0, switchAt = 0, nextAt = 0;
+        int  spent  = 0; // Time taken from the search that follows
+        bool firing = false;
+
+        static float Chance(float mean, float caution, bool machineGun)
+        {
+            return std::clamp(mean * (.6f + .8f * caution) * (machineGun ? 1.4f : .9f), 0.f, 1.f);
+        }
+
+        bool Active() const { return until != 0; }
+
+        bool Decided(int lostAt) const { return contact == lostAt; }
+
+        bool ShouldDecide(int now, int lostAt) const
+        {
+            return !Active() && !Decided(lostAt) && now >= nextAt && now - lostAt >= Delay && now - lostAt <= DecideFor;
+        }
+
+        int Spent(int lostAt) const { return Decided(lostAt) ? spent : 0; }
+
+        void Decide(int lostAt)
+        {
+            contact = lostAt;
+            spent   = 0;
+        }
+
+        void Begin(int now, float random01)
+        {
+            startAt  = now;
+            until    = now + 1200 + int(1400 * random01);
+            switchAt = now;
+            firing   = false;
+        }
+
+        // Whether to hold the trigger. Short bursts with pauses.
+        bool Advance(int now, float random01)
+        {
+            if (now >= switchAt) {
+                firing   = !firing;
+                switchAt = now + (firing ? 250 + int(400 * random01) : 250 + int(350 * random01));
+            }
+            return firing;
+        }
+
+        void End(int now)
+        {
+            if (Active()) {
+                spent  = now - startAt;
+                nextAt = now + Cooldown;
+            }
+            until  = 0;
+            firing = false;
         }
     };
 

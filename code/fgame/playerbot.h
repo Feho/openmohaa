@@ -412,6 +412,8 @@ struct BotCombatState {
     bool   crouchDecided        = false;    // Whether crouch decision was made
     BotCoverState cover;
     BotTactics::Search search;
+    BotTactics::Suppression suppression;
+    Vector suppressionOffset = vec_zero;
     Vector searchGoal = vec_zero;
     Vector searchDestination = vec_zero;
     SafePtr<Sentient> spotAwarenessEnemy = NULL;
@@ -1065,13 +1067,15 @@ private:
     void        ClearOverwatchAnchor(const char *reason, bool startCooldown);
     int         CombatReactionDelay(bool surprise, bool competing, Sentient *seen = nullptr);
     bool        FriendlyInLineOfFire() const;
-    bool        AdvanceCover(BotCombatIntent& intent, Weapon *weapon, bool permitted);
-    void        ApplyCoverLean();
     void        BeginFireThrough(int refocusDelay);
     bool        IsFiringThrough(const BotResolvedCommand& command, Weapon *weapon) const;
+    bool        AdvanceCover(BotCombatIntent& intent, Weapon *weapon, bool permitted);
+    void        ApplyCoverLean();
     void        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(BotTactics::Search& search);
     void        AdvanceSearch(BotCombatIntent& intent);
+    bool        AdvanceSuppression(BotCombatIntent& intent, Weapon *weapon);
+    bool        CanSuppress(Weapon *weapon, float clipFraction) const;
     bool        IsMovementScripted(void) const;
     bool        IsInvestigating(void) const;
     bool        CanInvestigate(const Vector& vPos, int iType) const;

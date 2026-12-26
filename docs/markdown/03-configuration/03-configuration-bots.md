@@ -262,6 +262,14 @@ A bot can enter a track at its start or about every second along it, as long as 
 
 Half the time the bot commits to the track, ignoring sounds and unseen damage. Otherwise it can break off to investigate a nearby threat or react to damage. Both modes yield to a visible enemy or nearby grenade. The original choice survives a rejoin. Explicit `botseq play` keeps its own playback rules.
 
+### `g_bot_suppress_chance`
+
+Default **0.6**. Probability that a bot with a submachine gun or a machine gun fires bursts where an enemy just went out of sight, before it searches for it. Cautious bots and machine gunners do it more often. Set to **0** to disable.
+
+The bot decides once, a quarter of a second after losing sight, then stays in place and fires short bursts for 1.2 to 2.6 seconds at the last position it saw. It needs 40% of a clip to start and keeps 20% of it. The range must be 300 to 2,000 units, with no obstacle in the first 60% of the way and no teammate near the line of fire. It stops when it sees an enemy, gets hurt or has a grenade to avoid, and waits at least five seconds before doing it again.
+
+`g_bot_debug_reaction 1` logs the start and end.
+
 ### `g_bot_aftermath_chance`
 
 Default **0.7**. Probability that a bot lingers after killing an enemy, or after a search for a lost enemy found nothing. It then replays what a recorded human did right after the last shot, for up to six seconds. The value is a mean. Cautious bots linger more often and choose longer moments, bold bots less often and shorter ones. Set to **0** to send bots straight back to patrol.

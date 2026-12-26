@@ -116,4 +116,19 @@ int main()
     CHECK(!RunToSound(true, false, 400));
     CHECK(!RunToSound(true, true, 250));
     CHECK(RunToSound(true, true, 400));
+
+    Suppression fire;
+    CHECK(!fire.ShouldDecide(1200, 1000) && fire.ShouldDecide(1250, 1000) && !fire.ShouldDecide(2100, 1000));
+    fire.Decide(1000);
+    CHECK(!fire.ShouldDecide(1300, 1000) && fire.ShouldDecide(1800, 1500));
+    fire.Begin(1300, 0);
+    CHECK(fire.Active() && fire.until == 2500);
+    CHECK(fire.Advance(1300, 0) && fire.Advance(1500, 0));
+    CHECK(!fire.Advance(1550, 0) && !fire.Advance(1750, 0) && fire.Advance(1800, 0));
+    fire.End(2500);
+    CHECK(!fire.Active() && !fire.firing && fire.Spent(1000) == 1200 && fire.Spent(3000) == 0);
+    fire.End(2600);
+    CHECK(fire.nextAt == 7500 && !fire.ShouldDecide(7400, 7000) && fire.ShouldDecide(7500, 7000));
+    CHECK(Suppression::Chance(0, 1, true) == 0 && Suppression::Chance(1, 1, true) == 1);
+    CHECK(Suppression::Chance(.4f, .5f, true) > Suppression::Chance(.4f, .5f, false));
 }
