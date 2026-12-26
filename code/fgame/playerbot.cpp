@@ -1362,6 +1362,51 @@ bool BotController::FriendlyInLineOfFire() const
         && static_cast<Player *>(entity)->GetTeam() == controlledEnt->GetTeam();
 }
 
+// The enemy just died. With an automatic weapon the bot only notices it after a few more rounds.
+void BotController::BeginFireThrough(int refocusDelay)
+{
+    static constexpr int BOT_FIRE_THROUGH_RECENT_MS = 150;
+
+    Weapon *weapon = controlledEnt->GetActiveWeapon(WEAPON_MAIN);
+    if (!weapon || weapon->IsSemiAuto() || !(weapon->GetWeaponClass() & (WEAPON_CLASS_SMG | WEAPON_CLASS_MG))
+        || !m_iLastFireTime || level.inttime - m_iLastFireTime > BOT_FIRE_THROUGH_RECENT_MS) {
+        return;
+    }
+
+    const int duration         = BotLearn::FireThroughTime(refocusDelay, BotRandom());
+    m_combat.fireThroughUntil  = level.inttime + duration;
+    m_combat.fireThroughAngles = m_botEyes.angles;
+    m_combat.fireThroughWeapon = weapon;
+    // Keep looking where the enemy fell meanwhile
+    m_combat.attackStopAimTime = Q_max(m_combat.attackStopAimTime, m_combat.fireThroughUntil);
+
+    if (g_bot_debug_reaction->integer) {
+        gi.Printf(
+            "BOT %d keeps firing for %d ms at a dead enemy, clip %d\n",
+            controlledEnt->entnum,
+            duration,
+            weapon->ClipAmmo(FIRE_PRIMARY)
+        );
+    }
+}
+
+bool BotController::IsFiringThrough(const BotResolvedCommand& command, Weapon *weapon) const
+{
+    static constexpr float BOT_FIRE_THROUGH_MAX_TURN = 15.0f;
+
+    if (level.inttime >= m_combat.fireThroughUntil || !weapon || weapon != m_combat.fireThroughWeapon
+        || controlledEnt->GetNewActiveWeapon() || !weapon->HasAmmoInClip(FIRE_PRIMARY) || command.reload
+        || command.switchTo || command.sequence.direct || command.hazardMode != BotHazardMode::None) {
+        return false;
+    }
+
+    // Anything that turns the view away also ends the burst
+    const Vector& from = m_combat.fireThroughAngles;
+    return fabs(AngleSubtract(m_botEyes.angles[YAW], from[YAW])) <= BOT_FIRE_THROUGH_MAX_TURN
+        && fabs(AngleSubtract(m_botEyes.angles[PITCH], from[PITCH])) <= BOT_FIRE_THROUGH_MAX_TURN
+        && !FriendlyInLineOfFire();
+}
+
 void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
 {
     m_botCmd.forwardmove = command.sequence.direct ? command.sequence.forwardmove : 0;
@@ -1572,9 +1617,21 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         // Never pass a recorded attack to a gun, even during a weapon transition.
         blocked |= !available || weapon != grenade;
     }
-    ApplyButtonAction(
-        BUTTON_ATTACKLEFT, blocked && !m_scriptControl.primaryFire ? BotButtonAction::Clear : command.attackLeft
-    );
+    if (IsFiringThrough(command, weapon)) {
+        if (g_bot_debug_reaction->integer >= 2) {
+            gi.Printf(
+                "BOT %d firing through, %d ms left, clip %d\n",
+                controlledEnt->entnum,
+                m_combat.fireThroughUntil - level.inttime,
+                weapon->ClipAmmo(FIRE_PRIMARY)
+            );
+        }
+        ApplyButtonAction(BUTTON_ATTACKLEFT, BotButtonAction::Hold);
+    } else {
+        ApplyButtonAction(
+            BUTTON_ATTACKLEFT, blocked && !m_scriptControl.primaryFire ? BotButtonAction::Clear : command.attackLeft
+        );
+    }
     ApplyButtonAction(
         BUTTON_ATTACKRIGHT, blocked && !m_scriptControl.secondaryFire ? BotButtonAction::Clear : command.attackRight
     );
@@ -2499,9 +2556,10 @@ void BotController::GotKill(const Event& ev)
     //
     m_combat.search = {};
     if (m_enemy.enemy && ev.NumArgs() && ev.GetEntity(1) == m_enemy.enemy) {
-        m_combat.refocusAt =
-            level.inttime
-            + BotLearn::RefocusDelay(m_profile.reactionMinDelay, m_style.concentration, BotRandom());
+        const int delay = BotLearn::RefocusDelay(m_profile.reactionMinDelay, m_style.concentration, BotRandom());
+
+        m_combat.refocusAt = level.inttime + delay;
+        BeginFireThrough(delay);
     }
     m_enemy.enemy       = NULL;
     m_enemy.visible            = false;

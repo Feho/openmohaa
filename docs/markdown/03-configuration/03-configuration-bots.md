@@ -76,6 +76,8 @@ During play a competing threat or unexpected sighting can delay a reaction. Inju
 
 After killing the enemy it was fighting, a bot keeps its view in place for about 0.25 to 0.65 seconds before it turns to another one, and its next shot waits as long. Profiles with a longer `reactionMinDelay` and less focused bots take longer. With `g_bot_debug_reaction 1`, the server console logs this wait.
 
+With a submachine gun or a machine gun, a bot that was firing when its enemy died keeps firing for 50 to 90% of that time, whoever made the kill. It stops early if its view turns away, a teammate steps into the line of fire, the clip runs out, or it has a grenade to avoid. `g_bot_debug_reaction 1` logs this too.
+
 ### `g_bot_attack_burst_min_time`
 
 - **Default**: 0.1

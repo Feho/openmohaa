@@ -249,6 +249,10 @@ BotMoveClearReason BotController::RefreshAttackState(void)
     const float        maxDistance = GetVisionDistance();
     Sentient          *current     = m_enemy.enemy;
     BotEnemyVisibility visibility  = BotEnemyVisibility::None;
+    if (current && m_enemy.visible && current->IsDead()) {
+        // Somebody else killed it. GotKill handles the bot's own kills.
+        BeginFireThrough(BotLearn::RefocusDelay(m_profile.reactionMinDelay, m_style.concentration, BotRandom()));
+    }
     if (current && IsValidEnemy(current) && m_combat.attackTime > now) {
         visibility = GetEnemyVisibility(current, m_profile.spotPeripheralFov, maxDistance);
     }

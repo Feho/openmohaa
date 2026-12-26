@@ -395,6 +395,9 @@ struct BotCombatState {
     BotLearn::PendingFocus<SafePtr<Sentient>> challenger;
     int                                       spotSince = 0, nextScan = 0;
     int                                       refocusAt = 0; // After a kill, no turn to another enemy before this
+    int                                       fireThroughUntil = 0; // Keep firing at an enemy that just died
+    Vector                                    fireThroughAngles = vec_zero; // View when it died
+    SafePtr<Weapon>                           fireThroughWeapon;
     uint32_t                                  aimSeed              = 1;
     int    lastWeaponSwitchTime = 0;        // When last weapon switch was attempted
     Vector aimOffset            = vec_zero; // Current aim offset from target center
@@ -1064,6 +1067,8 @@ private:
     bool        FriendlyInLineOfFire() const;
     bool        AdvanceCover(BotCombatIntent& intent, Weapon *weapon, bool permitted);
     void        ApplyCoverLean();
+    void        BeginFireThrough(int refocusDelay);
+    bool        IsFiringThrough(const BotResolvedCommand& command, Weapon *weapon) const;
     void        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(BotTactics::Search& search);
     void        AdvanceSearch(BotCombatIntent& intent);

@@ -22,6 +22,11 @@ namespace BotLearn
         return int(220 + 300 * std::clamp(minDelay, 0.f, .5f) + 60 * (1 - concentration) + 220 * random01);
     }
 
+    int FireThroughTime(int refocusDelay, float random01)
+    {
+        return int(refocusDelay * (.5f + .4f * std::clamp(random01, 0.f, 1.f)));
+    }
+
     float Axis::Advance(float current, float target, float dt, float limit, float acceleration)
     {
         if (!(dt > 0)) {

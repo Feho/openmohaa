@@ -24,6 +24,10 @@ namespace BotLearn
     // minDelay is the reaction time of the profile in seconds, random01 goes from 0 to 1.
     int RefocusDelay(float minDelay, float concentration, float random01);
 
+    // How long an automatic weapon keeps firing at an enemy that just died, in milliseconds.
+    // It ends before the turn to another enemy. random01 goes from 0 to 1.
+    int FireThroughTime(int refocusDelay, float random01);
+
     // Keep the incumbent while a visible challenger is being recognized.
     // The game uses a SafePtr so a recycled entity slot cannot inherit this timer.
     template<class Handle>
