@@ -2022,6 +2022,23 @@ void DM_Manager::BuildTeamInfo_ver15(DM_Team *dmTeam)
     InsertEntry(entry);
 }
 
+// Added in OPM
+//  Bots have no network latency, so give each one a stable made-up ping
+//  that drifts slightly over time, like a real connection
+static int GetScoreboardPing(const Player *player)
+{
+    if (!(player->edict->r.svFlags & SVF_BOT)) {
+        return player->client->ps.ping;
+    }
+
+    const int clientNum = player->client->ps.clientNum;
+    const int basePing  = 25 + (clientNum * 37) % 50;
+    const int period    = level.svsTime / 3000;
+    const int jitter    = (period * 7 + clientNum * 3) % 5 - 2;
+
+    return basePing + jitter;
+}
+
 void DM_Manager::BuildPlayerTeamInfo(DM_Team *dmTeam, int *iPlayerList, DM_Team *ignoreTeam)
 {
     char    entry[MAX_STRING_CHARS];
@@ -2046,25 +2063,25 @@ void DM_Manager::BuildPlayerTeamInfo(DM_Team *dmTeam, int *iPlayerList, DM_Team 
             Com_sprintf(
                 entry,
                 sizeof(entry),
-                "%i %i %i %i %s %s ",
+                "%i %i %i %i %s %i ",
                 pTeamPlayer->client->ps.clientNum,
                 IsAlivePlayer(pTeamPlayer) ? pTeamPlayer->GetTeam()
                                            : -pTeamPlayer->GetTeam(), // negative team means death
                 pTeamPlayer->GetNumKills(),
                 pTeamPlayer->GetNumDeaths(),
                 G_TimeString(level.svsFloatTime - pTeamPlayer->edict->client->pers.enterTime),
-                (pTeamPlayer->edict->r.svFlags & SVF_BOT) ? "bot" : va("%d", pTeamPlayer->client->ps.ping)
+                GetScoreboardPing(pTeamPlayer)
             );
         } else {
             Com_sprintf(
                 entry,
                 sizeof(entry),
-                "%i %i %i %s %s ",
+                "%i %i %i %s %i ",
                 pTeamPlayer->client->ps.clientNum,
                 pTeamPlayer->GetNumKills(),
                 pTeamPlayer->GetNumDeaths(),
                 G_TimeString(level.svsFloatTime - pTeamPlayer->edict->client->pers.enterTime),
-                (pTeamPlayer->edict->r.svFlags & SVF_BOT) ? "bot" : va("%d", pTeamPlayer->client->ps.ping)
+                GetScoreboardPing(pTeamPlayer)
             );
         }
 
