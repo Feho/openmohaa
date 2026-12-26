@@ -146,7 +146,7 @@ void BotController::FightEnded(bool kill)
 {
     if (kill && m_aftermath.pendingAt && m_enemy.lastPos != vec_zero) {
         // Another kill in the same fight does not change the decision
-        m_aftermath.pendingAt      = level.inttime + BOT_AFTERMATH_SCAN_MS;
+        m_aftermath.pendingAt      = Q_max(level.inttime + BOT_AFTERMATH_SCAN_MS, m_combat.fireThroughUntil);
         m_aftermath.enemyPos       = m_enemy.lastPos;
         m_combat.attackStopAimTime = Q_max(m_combat.attackStopAimTime, m_aftermath.pendingAt);
         return;
@@ -175,7 +175,9 @@ void BotController::FightEnded(bool kill)
         return;
     }
 
-    m_aftermath.pendingAt = level.inttime + (kill ? BOT_AFTERMATH_SCAN_MS : 0);
+    // The recorded moments start after the last shot, so let the burst end first
+    m_aftermath.pendingAt =
+        kill ? Q_max(level.inttime + BOT_AFTERMATH_SCAN_MS, m_combat.fireThroughUntil) : level.inttime;
     m_aftermath.afterKill = kill;
     m_aftermath.enemyPos  = m_enemy.lastPos;
     if (kill) {
