@@ -1800,6 +1800,7 @@ void BotController::UpdateBotStates(void)
     // Added in OPM
     //  Per-frame belief map maintenance
     beliefMap.Decay(level.frametime);
+    beliefMap.TrackSpawnPoints(controlledEnt);
     beliefMap.ClearZonesVisibleFrom(controlledEnt, m_profile.spotPeripheralFov);
 
     if (g_bot_debug_reaction->integer < 2) {

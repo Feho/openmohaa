@@ -16,6 +16,8 @@
 #include "dm_manager.h"
 #include "playerstart.h"
 
+#include <algorithm>
+
 BotBeliefMap::BotBeliefMap()
     : m_bInitialized(false)
     , m_iVisClearIndex(0)
@@ -24,6 +26,7 @@ BotBeliefMap::BotBeliefMap()
     , m_iGridHeight(0)
     , m_iCurrentTargetZone(-1)
     , m_iTargetLockTime(0)
+    , m_iNextSpawnCheck(0)
 {}
 
 bool BotBeliefMap::ResolveInvestigatePos(const Vector& centroid, Vector& investigatePos) const
@@ -327,13 +330,76 @@ float BotBeliefMap::RouteRisk(const Vector& from, const Vector& to) const
 
 /*
 ====================
+FindSpawnZones
+
+// Added in OPM
+//  Zones of the spawn points where enemies can appear now. In team games, only
+//  those of the opposing team. In FFA, all of them (everyone is an enemy) except
+//  in the zone of the bot.
+//  Scripts move the front by disabling spawn points: these would send bots away
+//  from it. They only count when no spawn point is in use, for lack of better.
+====================
+*/
+std::vector<int> BotBeliefMap::FindSpawnZones(Player *player) const
+{
+    const teamtype_t team     = player->GetTeam();
+    const bool       teamGame = g_gametype->integer >= GT_TEAM && team >= TEAM_ALLIES;
+    const int        myZone   = teamGame ? -1 : FindZoneForPos(player->origin);
+    // In FFA, both teams have all the deathmatch spawns
+    DM_Team *enemyTeam = teamGame && team == TEAM_ALLIES ? dmManager.GetTeamAxis() : dmManager.GetTeamAllies();
+
+    std::vector<int> open;
+    std::vector<int> closed;
+
+    for (int i = 1; i <= enemyTeam->m_spawnpoints.NumObjects(); i++) {
+        const PlayerStart *spawn     = enemyTeam->m_spawnpoints.ObjectAt(i);
+        const int          zoneIndex = FindZoneForPos(spawn->origin);
+        if (zoneIndex != myZone) {
+            (spawn->m_bForbidSpawns ? closed : open).push_back(zoneIndex);
+        }
+    }
+
+    std::vector<int>& zones = open.empty() ? closed : open;
+    std::sort(zones.begin(), zones.end());
+    return zones;
+}
+
+/*
+====================
+SetSpawnZones
+
+Forget the zones that enemies no longer spawn in, and suspect the new ones,
+or all of them with reseed.
+====================
+*/
+void BotBeliefMap::SetSpawnZones(std::vector<int> zones, bool reseed)
+{
+    static constexpr float SPAWN_BELIEF = 0.8f;
+
+    for (int zoneIndex : m_spawnZones) {
+        if (!std::binary_search(zones.begin(), zones.end(), zoneIndex)) {
+            BeliefZone& zone    = m_zones.ObjectAt(zoneIndex + 1);
+            zone.belief         = 0.0f;
+            zone.lastUpdateTime = level.inttime;
+        }
+    }
+
+    for (int zoneIndex : zones) {
+        if (reseed || !std::binary_search(m_spawnZones.begin(), m_spawnZones.end(), zoneIndex)) {
+            AddBelief(zoneIndex, SPAWN_BELIEF);
+        }
+    }
+
+    m_spawnZones = std::move(zones);
+}
+
+/*
+====================
 SeedFromSpawnPoints
 
 // Added in OPM
-//  Seed the belief map with low belief at enemy spawn points so bots
-//  patrol toward likely spawn areas even before hearing anything.
-//  In team games, seeds only opposing team spawns.
-//  In FFA, seeds all deathmatch spawns (everyone is an enemy).
+//  Seed the belief map at enemy spawn points so bots patrol toward
+//  likely spawn areas even before hearing anything.
 ====================
 */
 void BotBeliefMap::SeedFromSpawnPoints(Player *player)
@@ -344,40 +410,30 @@ void BotBeliefMap::SeedFromSpawnPoints(Player *player)
 
     // Score the next patrol from the new spawn, including any recent danger.
     m_iCurrentTargetZone = -1;
-    const float spawnBelief = 0.8f;
+    SetSpawnZones(FindSpawnZones(player), true);
+}
 
-    teamtype_t botTeam = player->GetTeam();
+/*
+====================
+TrackSpawnPoints
 
-    if (g_gametype->integer >= GT_TEAM && botTeam >= TEAM_ALLIES) {
-        // Team game: seed enemy team spawn points
-        DM_Team *enemyTeam;
-        if (botTeam == TEAM_ALLIES) {
-            enemyTeam = dmManager.GetTeamAxis();
-        } else {
-            enemyTeam = dmManager.GetTeamAllies();
-        }
+// Added in OPM
+//  Follow the front while the bot lives, when scripts enable other spawn points.
+====================
+*/
+void BotBeliefMap::TrackSpawnPoints(Player *player)
+{
+    static constexpr int CHECK_INTERVAL_MS = 1000;
 
-        for (int i = 1; i <= enemyTeam->m_spawnpoints.NumObjects(); i++) {
-            PlayerStart *spawn    = enemyTeam->m_spawnpoints.ObjectAt(i);
-            int          zoneIndex = FindZoneForPos(spawn->origin);
-            // Seed all spawn points regardless of m_bForbidSpawns — disabled
-            // spawns may be enabled later (objective mode) and still represent
-            // likely enemy positions the bot should be aware of.
-            AddBelief(zoneIndex, spawnBelief);
-        }
-    } else {
-        // FFA: seed all deathmatch spawns except our own zone
-        DM_Team *freeForAll = dmManager.GetTeamAllies();
-        int      myZone     = FindZoneForPos(player->origin);
+    // In FFA the zones depend on where the bot is, so they are only set when it spawns
+    if (!m_bInitialized || !player || g_gametype->integer < GT_TEAM || level.inttime < m_iNextSpawnCheck) {
+        return;
+    }
+    m_iNextSpawnCheck = level.inttime + CHECK_INTERVAL_MS;
 
-        for (int i = 1; i <= freeForAll->m_spawnpoints.NumObjects(); i++) {
-            PlayerStart *spawn    = freeForAll->m_spawnpoints.ObjectAt(i);
-            int          zoneIndex = FindZoneForPos(spawn->origin);
-            // Skip the zone the bot is currently in
-            if (zoneIndex != myZone) {
-                AddBelief(zoneIndex, spawnBelief);
-            }
-        }
+    std::vector<int> zones = FindSpawnZones(player);
+    if (zones != m_spawnZones) {
+        SetSpawnZones(std::move(zones), false);
     }
 }
 

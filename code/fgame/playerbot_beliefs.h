@@ -6,6 +6,8 @@
 #include "../corepp/container.h"
 #include "playerbot_match_memory.h"
 
+#include <vector>
+
 class Event;
 class Player;
 class DM_Team;
@@ -38,6 +40,7 @@ public:
     void UpdateFromSighting(Vector pos);
     void UpdateFromReport(Vector pos);
     void SeedFromSpawnPoints(Player *player);
+    void TrackSpawnPoints(Player *player);
     void ClearZone(Vector pos);
     void ClearZonesVisibleFrom(Player *player, float fov);
 
@@ -67,6 +70,9 @@ private:
     bool  ResolveInvestigatePos(const Vector& centroid, Vector& investigatePos) const;
     void  AddBelief(int zoneIndex, float amount, float maxBelief = 1.0f);
 
+    std::vector<int> FindSpawnZones(Player *player) const;
+    void             SetSpawnZones(std::vector<int> zones, bool reseed);
+
     Container<BeliefZone> m_zones;
     bool                  m_bInitialized;
     int                   m_iVisClearIndex;
@@ -81,4 +87,8 @@ private:
     // Hysteresis - prevent flip-flopping between zones
     int m_iCurrentTargetZone;
     int m_iTargetLockTime;
+
+    // Zones of the enemy spawn points in use, one entry per spawn point, sorted
+    std::vector<int> m_spawnZones;
+    int              m_iNextSpawnCheck;
 };
