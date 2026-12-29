@@ -1426,7 +1426,13 @@ void BotController::ExecuteResolvedCommand(const BotResolvedCommand& command)
         movement.MoveTo(command.moveTarget, command.stuckPolicy);
         break;
     case BotMoveRequestType::MoveNear:
-        movement.MoveNear(command.moveTarget, command.radius, command.stuckPolicy);
+        // Added in OPM
+        //  A patrol has nothing to gain from a zone it can't go to: forget it, or the bot
+        //  would stand still until the belief fades
+        if (!movement.MoveNear(command.moveTarget, command.radius, command.stuckPolicy)
+            && command.tacticalMode == BotTacticalMode::Idle) {
+            beliefMap.ClearZone(command.moveTarget);
+        }
         break;
     case BotMoveRequestType::AvoidPath:
         movement.AvoidPath(command.moveTarget, command.radius, command.preferredDir, command.stuckPolicy);
