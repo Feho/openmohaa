@@ -215,6 +215,16 @@ private:
     bool            observerConfirmed = false;
     void            StopObserver();
     void            FilterObserverCommand(usercmd_t& cmd);
+
+    // Added in OPM
+    //  Slow scripted camera move shown to a spectator.
+    SafePtr<Camera> sceneCamera;
+    Vector          sceneStartOrigin;
+    Vector          sceneEndOrigin;
+    float           sceneStartTime = 0;
+    float           sceneDuration  = 0;
+    void            StopScene();
+    void            UpdateScene();
     SimpleActorPtr  actor_to_watch;
 
     qboolean actor_camera_right;
@@ -994,6 +1004,9 @@ public:
     void FreezeControls(Event *ev);
     void StartObserverCamera(Event *ev);
     void StopObserverCamera(Event *ev);
+    void StartSceneCamera(Event *ev);
+    void StopSceneCamera(Event *ev);
+    void GetSceneCameraActive(Event *ev);
     void GetObserverStatus(Event *ev);
     void GetObserverTarget(Event *ev);
     void GetConnState(Event *ev);

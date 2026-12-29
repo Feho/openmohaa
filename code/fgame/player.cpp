@@ -1608,6 +1608,33 @@ Event EV_Player_StopObserverCamera("stopobservercamera", EV_DEFAULT, NULL, NULL,
 Event EV_Player_ObserverStatus("observerstatus", EV_DEFAULT, NULL, NULL,
                                "0 inactive, 1 aiming, 2 target confirmed.", EV_GETTER);
 Event EV_Player_ObserverTarget("observertarget", EV_DEFAULT, NULL, NULL, "Confirmed surface position.", EV_GETTER);
+Event EV_Player_StartSceneCamera
+(
+    "startscenecamera",
+    EV_DEFAULT,
+    "vvvf",
+    "start end angles seconds",
+    "Slowly move the view of a spectator from start to end. Fire, use, or leaving spectator mode stops it.",
+    EV_NORMAL
+);
+Event EV_Player_StopSceneCamera
+(
+    "stopscenecamera",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "Stop the scene camera and restore the spectator view.",
+    EV_NORMAL
+);
+Event EV_Player_SceneCameraActive
+(
+    "scenecameraactive",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "1 while the scene camera is running, 0 otherwise.",
+    EV_GETTER
+);
 Event EV_Player_FreezeControls
 (
     "freezecontrols",
@@ -2167,6 +2194,9 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Player_StopObserverCamera,        &Player::StopObserverCamera           },
     {&EV_Player_ObserverStatus,            &Player::GetObserverStatus            },
     {&EV_Player_ObserverTarget,            &Player::GetObserverTarget            },
+    {&EV_Player_StartSceneCamera,          &Player::StartSceneCamera             },
+    {&EV_Player_StopSceneCamera,           &Player::StopSceneCamera              },
+    {&EV_Player_SceneCameraActive,         &Player::GetSceneCameraActive         },
     {&EV_Player_FreezeControls,           &Player::FreezeControls               },
     {&EV_Player_SetTeam,                  &Player::EventSetTeam                 },
     {&EV_Player_GetConnState,             &Player::GetConnState                 },
@@ -4756,6 +4786,13 @@ void Player::ClientThink(void)
         }
     }
 
+    if (sceneCamera) {
+        // The view is elsewhere, so don't let the spectator drift or switch target.
+        filtered             = *current_ucmd;
+        filtered.forwardmove = filtered.rightmove = filtered.upmove = 0;
+        current_ucmd                                                = &filtered;
+    }
+
     TickSprint();
 
     if (g_gametype->integer != GT_SINGLE_PLAYER && dm_team == TEAM_SPECTATOR && !IsSpectator()) {
@@ -5006,6 +5043,12 @@ void Player::Think(void)
         // Added in 2.0: Invulnerability and team spawn
         TickInvulnerable();
         TickTeamSpawn();
+
+        if (sceneCamera && (server_new_buttons & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT | BUTTON_USE))) {
+            // Fire keeps its usual effect (join, respawn). Use only skips the scene.
+            StopScene();
+            server_new_buttons &= ~BUTTON_USE;
+        }
 
         if (deadflag == DEAD_DEAD && level.time > respawn_time) {
             if (dmManager.AllowRespawn() && AllowTeamRespawn()) {
@@ -8102,13 +8145,14 @@ void Player::EndFrame(void)
     if (observerCamera && (camera != observerCamera || level.intermissiontime || level.time >= observerDeadline)) {
         StopObserver();
     }
+    UpdateScene();
     FinishMove();
     UpdateStats();
     UpdateMusic();
     UpdateReverb();
     UpdateMisc();
 
-    if (!g_spectatefollow_firstperson->integer || !IsSpectator() || !m_iPlayerSpectating) {
+    if (!g_spectatefollow_firstperson->integer || !IsSpectator() || !m_iPlayerSpectating || sceneCamera) {
         SetupView();
     } else {
         gentity_t *ent = g_entities + m_iPlayerSpectating - 1;
@@ -12036,6 +12080,8 @@ void Player::BeginTempSpectator(void)
 
 void Player::EndSpectator(void)
 {
+    StopScene();
+
     m_bSpectator     = false;
     m_bTempSpectator = false;
 
@@ -13093,6 +13139,9 @@ void Player::StartObserverCamera(Event *ev)
 
 void Player::StopObserver()
 {
+    // Everything that interrupts the targeting view interrupts a scene too.
+    StopScene();
+
     if (!observerCamera) {
         return;
     }
@@ -13117,6 +13166,76 @@ void Player::GetObserverStatus(Event *ev)
 void Player::GetObserverTarget(Event *ev)
 {
     ev->AddVector(observerConfirmed ? observerTarget : vec_zero);
+}
+
+void Player::StartSceneCamera(Event *ev)
+{
+    if (camera || observerCamera || sceneCamera || !IsSpectator() || g_gametype->integer == GT_SINGLE_PLAYER
+        || level.intermissiontime) {
+        return;
+    }
+
+    const Vector start    = ev->GetVector(1);
+    const Vector end      = ev->GetVector(2);
+    const Vector angles   = ev->GetVector(3);
+    const float  duration = ev->GetFloat(4);
+    if (duration <= 0) {
+        return;
+    }
+
+    // The whole path must be clear, the camera has no collision of its own.
+    trace_t test = G_Trace(start, Vector(-8, -8, -8), Vector(8, 8, 8), end, this, MASK_SOLID, false, "scene path");
+    if (test.startsolid || test.allsolid || test.fraction < 1.0f) {
+        gi.DPrintf("startscenecamera: the path is blocked\n");
+        return;
+    }
+
+    sceneStartOrigin = start;
+    sceneEndOrigin   = end;
+    sceneStartTime   = level.time;
+    sceneDuration    = duration;
+    sceneCamera      = new Camera;
+    sceneCamera->setOrigin(start);
+    sceneCamera->setAngles(angles);
+    SetCamera(sceneCamera, 0);
+}
+
+void Player::StopScene()
+{
+    if (!sceneCamera) {
+        return;
+    }
+    if (camera == sceneCamera) {
+        SetCamera(NULL, 0);
+    }
+    sceneCamera->PostEvent(EV_Remove, 0);
+    sceneCamera = NULL;
+}
+
+void Player::UpdateScene()
+{
+    if (!sceneCamera) {
+        return;
+    }
+
+    const float t = (level.time - sceneStartTime) / sceneDuration;
+    if (t >= 1.0f || camera != sceneCamera || !IsSpectator() || level.intermissiontime) {
+        StopScene();
+        return;
+    }
+
+    // Ease in and out
+    sceneCamera->setOrigin(sceneStartOrigin + (sceneEndOrigin - sceneStartOrigin) * (t * t * (3.0f - 2.0f * t)));
+}
+
+void Player::StopSceneCamera(Event *ev)
+{
+    StopScene();
+}
+
+void Player::GetSceneCameraActive(Event *ev)
+{
+    ev->AddInteger(sceneCamera ? 1 : 0);
 }
 
 void Player::FilterObserverCommand(usercmd_t& cmd)
