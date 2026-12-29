@@ -12626,7 +12626,23 @@ void Player::TickTeamSpawn()
 
 bool Player::ShouldForceSpectatorOnDeath() const
 {
-    return dmManager.GetTeamSpawnTimeLeft() > 0;
+    // Fixed in OPM
+    //  Check whether team spawn waves are in use, rather than the time left.
+    //  The clock stays at 0 for about a second between two waves,
+    //  and players who died during that time were left looking through their corpse.
+    if (sv_team_spawn_interval->integer <= 0) {
+        return false;
+    }
+
+    switch (g_gametype->integer) {
+    case GT_TEAM:
+    case GT_TOW:
+    case GT_LIBERATION:
+    case GT_OBJECTIVE:
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool Player::HasVehicle() const
