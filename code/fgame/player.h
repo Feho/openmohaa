@@ -217,12 +217,13 @@ private:
     void            FilterObserverCommand(usercmd_t& cmd);
 
     // Added in OPM
-    //  Slow scripted camera move shown to a spectator.
+    //  Slow scripted camera move shown to a spectator, or to everyone when the round is over.
     SafePtr<Camera> sceneCamera;
     Vector          sceneStartOrigin;
     Vector          sceneEndOrigin;
     float           sceneStartTime = 0;
     float           sceneDuration  = 0;
+    bool            sceneEnding    = false;
     void            StopScene();
     void            UpdateScene();
     SimpleActorPtr  actor_to_watch;

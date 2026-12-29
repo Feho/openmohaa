@@ -1612,10 +1612,11 @@ Event EV_Player_StartSceneCamera
 (
     "startscenecamera",
     EV_DEFAULT,
-    "vvvf",
-    "start end angles seconds",
+    "vvvfB",
+    "start end angles seconds ending",
     "Slowly move the view of a dead player or a spectator from start to end. Use or the respawn stops it, and fire "
-    "too for a player without a team.",
+    "too for a player without a team. An ending scene is for the end of a round: it also takes over living players, who "
+    "can't act nor be hurt, and nothing they do stops it. It then holds its last view until the intermission.",
     EV_NORMAL
 );
 Event EV_Player_StopSceneCamera
@@ -2496,6 +2497,7 @@ Player::Player()
 
 Player::~Player()
 {
+    sceneEnding = false;
     StopObserver();
     int          i, num;
     Conditional *cond;
@@ -4801,7 +4803,10 @@ void Player::ClientThink(void)
         // The view is elsewhere, so don't let the spectator drift or switch target.
         filtered             = *current_ucmd;
         filtered.forwardmove = filtered.rightmove = filtered.upmove = 0;
-        current_ucmd                                                = &filtered;
+        if (sceneEnding) {
+            filtered.buttons = 0;
+        }
+        current_ucmd = &filtered;
     }
 
     TickSprint();
@@ -10143,6 +10148,11 @@ void Player::ArmorDamage(Event *ev)
 {
     int mod = ev->GetInteger(9);
 
+    if (sceneCamera && sceneEnding) {
+        // The round is over and the player can't see nor move
+        return;
+    }
+
     if (g_gametype->integer != GT_SINGLE_PLAYER) {
         // players that are not allowed fighting mustn't take damage
         if (!m_bAllowFighting && mod != MOD_TELEFRAG) {
@@ -12672,7 +12682,7 @@ void Player::TickTeamSpawn()
     }
 
     m_fSpawnTimeLeft = timeLeft;
-    if (timeLeft) {
+    if (timeLeft && !(sceneCamera && sceneEnding)) {
         if (AllowTeamRespawn()) {
             const char *string;
 
@@ -13195,8 +13205,12 @@ void Player::GetObserverTarget(Event *ev)
 
 void Player::StartSceneCamera(Event *ev)
 {
-    if (camera || observerCamera || sceneCamera || !(IsSpectator() || IsDead()) || g_gametype->integer == GT_SINGLE_PLAYER
-        || level.intermissiontime) {
+    const bool ending = ev->NumArgs() > 4 && ev->GetBoolean(5);
+
+    if (g_gametype->integer == GT_SINGLE_PLAYER || level.intermissiontime) {
+        return;
+    }
+    if (!ending && (camera || observerCamera || sceneCamera || !(IsSpectator() || IsDead()))) {
         return;
     }
 
@@ -13215,10 +13229,15 @@ void Player::StartSceneCamera(Event *ev)
         return;
     }
 
+    // Only an ending gets here with another view on
+    sceneEnding = false;
+    StopObserver();
+
     sceneStartOrigin = start;
     sceneEndOrigin   = end;
     sceneStartTime   = level.time;
     sceneDuration    = duration;
+    sceneEnding      = ending;
     sceneCamera      = new Camera;
     sceneCamera->setOrigin(start);
     sceneCamera->setAngles(angles);
@@ -13227,7 +13246,8 @@ void Player::StartSceneCamera(Event *ev)
 
 void Player::StopScene()
 {
-    if (!sceneCamera) {
+    // A death, a respawn or a change of team doesn't end the view of the end of the round
+    if (!sceneCamera || sceneEnding) {
         return;
     }
     if (camera == sceneCamera) {
@@ -13239,22 +13259,38 @@ void Player::StopScene()
 
 void Player::UpdateScene()
 {
+    // How long an ending may hold its last view, should the round never restart
+    const float maxHoldTime = 20.0f;
+
     if (!sceneCamera) {
         return;
     }
 
-    const float t = (level.time - sceneStartTime) / sceneDuration;
-    if (t >= 1.0f || camera != sceneCamera || !(IsSpectator() || IsDead()) || level.intermissiontime) {
+    const float elapsed = level.time - sceneStartTime;
+    bool        over    = level.intermissiontime != 0;
+    if (sceneEnding) {
+        over = over || elapsed >= sceneDuration + maxHoldTime;
+    } else {
+        over = over || elapsed >= sceneDuration || camera != sceneCamera || !(IsSpectator() || IsDead());
+    }
+    if (over) {
+        sceneEnding = false;
         StopScene();
         return;
     }
 
+    if (camera != sceneCamera) {
+        SetCamera(sceneCamera, 0);
+    }
+
     // Ease in and out
+    const float t = Q_min(elapsed / sceneDuration, 1.0f);
     sceneCamera->setOrigin(sceneStartOrigin + (sceneEndOrigin - sceneStartOrigin) * (t * t * (3.0f - 2.0f * t)));
 }
 
 void Player::StopSceneCamera(Event *ev)
 {
+    sceneEnding = false;
     StopScene();
 }
 
