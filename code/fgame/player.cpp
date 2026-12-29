@@ -7616,7 +7616,7 @@ void Player::UpdateStats(void)
     // Health
     //
 
-    if (g_spectatefollow_firstperson->integer && IsSpectator() && m_iPlayerSpectating != 0) {
+    if (g_spectatefollow_firstperson->integer && IsSpectator() && m_iPlayerSpectating != 0 && !sceneCamera) {
         //
         // Added in OPM
         //  First-person spectate
@@ -7688,7 +7688,10 @@ void Player::UpdateStats(void)
         client->ps.stats[STAT_INFOCLIENT]        = -1;
         client->ps.stats[STAT_INFOCLIENT_HEALTH] = 0;
 
-        if (IsSpectator() || g_gametype->integer >= GT_TEAM) {
+        if (sceneCamera) {
+            // Don't name the followed player over the scene
+            m_iInfoClient = -1;
+        } else if (IsSpectator() || g_gametype->integer >= GT_TEAM) {
             if (m_iPlayerSpectating && IsSpectator()) {
                 gentity_t *ent = g_entities + (m_iPlayerSpectating - 1);
 
