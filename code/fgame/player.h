@@ -1007,6 +1007,7 @@ public:
     void StartSceneCamera(Event *ev);
     void StopSceneCamera(Event *ev);
     void GetSceneCameraActive(Event *ev);
+    void GetSpawnTimeLeft(Event *ev);
     void GetObserverStatus(Event *ev);
     void GetObserverTarget(Event *ev);
     void GetConnState(Event *ev);

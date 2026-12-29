@@ -1614,7 +1614,8 @@ Event EV_Player_StartSceneCamera
     EV_DEFAULT,
     "vvvf",
     "start end angles seconds",
-    "Slowly move the view of a spectator from start to end. Fire, use, or leaving spectator mode stops it.",
+    "Slowly move the view of a dead player or a spectator from start to end. Use or the respawn stops it, and fire "
+    "too for a player without a team.",
     EV_NORMAL
 );
 Event EV_Player_StopSceneCamera
@@ -1633,6 +1634,15 @@ Event EV_Player_SceneCameraActive
     NULL,
     NULL,
     "1 while the scene camera is running, 0 otherwise.",
+    EV_GETTER
+);
+Event EV_Player_SpawnTimeLeft
+(
+    "spawntimeleft",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "Seconds a dead player still has to wait for the next team spawn. 0 when there is no wait, or no respawn at all.",
     EV_GETTER
 );
 Event EV_Player_FreezeControls
@@ -2197,6 +2207,7 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Player_StartSceneCamera,          &Player::StartSceneCamera             },
     {&EV_Player_StopSceneCamera,           &Player::StopSceneCamera              },
     {&EV_Player_SceneCameraActive,         &Player::GetSceneCameraActive         },
+    {&EV_Player_SpawnTimeLeft,             &Player::GetSpawnTimeLeft             },
     {&EV_Player_FreezeControls,           &Player::FreezeControls               },
     {&EV_Player_SetTeam,                  &Player::EventSetTeam                 },
     {&EV_Player_GetConnState,             &Player::GetConnState                 },
@@ -5044,10 +5055,18 @@ void Player::Think(void)
         TickInvulnerable();
         TickTeamSpawn();
 
-        if (sceneCamera && (server_new_buttons & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT | BUTTON_USE))) {
-            // Fire keeps its usual effect (join, respawn). Use only skips the scene.
-            StopScene();
-            server_new_buttons &= ~BUTTON_USE;
+        if (sceneCamera) {
+            // Use only skips the scene. Fire keeps its usual effect: it opens the team menu,
+            // or asks for the next respawn, which ends the scene by itself.
+            int stopButtons = BUTTON_USE;
+            if (GetTeam() == TEAM_SPECTATOR) {
+                stopButtons |= BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT;
+            }
+
+            if (server_new_buttons & stopButtons) {
+                StopScene();
+                server_new_buttons &= ~BUTTON_USE;
+            }
         }
 
         if (deadflag == DEAD_DEAD && level.time > respawn_time) {
@@ -9663,7 +9682,10 @@ void Player::EquipWeapons_ver8()
 
 void Player::Spectator(void)
 {
-    StopObserver();
+    if (!sceneCamera || !IsDead()) {
+        // A scene started over the player's body goes on until the respawn
+        StopObserver();
+    }
     if (!IsSpectator()) {
         respawn_time = level.time + 1.0f;
     }
@@ -13173,7 +13195,7 @@ void Player::GetObserverTarget(Event *ev)
 
 void Player::StartSceneCamera(Event *ev)
 {
-    if (camera || observerCamera || sceneCamera || !IsSpectator() || g_gametype->integer == GT_SINGLE_PLAYER
+    if (camera || observerCamera || sceneCamera || !(IsSpectator() || IsDead()) || g_gametype->integer == GT_SINGLE_PLAYER
         || level.intermissiontime) {
         return;
     }
@@ -13222,7 +13244,7 @@ void Player::UpdateScene()
     }
 
     const float t = (level.time - sceneStartTime) / sceneDuration;
-    if (t >= 1.0f || camera != sceneCamera || !IsSpectator() || level.intermissiontime) {
+    if (t >= 1.0f || camera != sceneCamera || !(IsSpectator() || IsDead()) || level.intermissiontime) {
         StopScene();
         return;
     }
@@ -13239,6 +13261,13 @@ void Player::StopSceneCamera(Event *ev)
 void Player::GetSceneCameraActive(Event *ev)
 {
     ev->AddInteger(sceneCamera ? 1 : 0);
+}
+
+void Player::GetSpawnTimeLeft(Event *ev)
+{
+    const bool waiting = (IsDead() || m_bDeathSpectator) && !m_bReadyToRespawn && AllowTeamRespawn();
+
+    ev->AddInteger(waiting ? Q_max(0, dmManager.GetTeamSpawnTimeLeft()) : 0);
 }
 
 void Player::FilterObserverCommand(usercmd_t& cmd)
