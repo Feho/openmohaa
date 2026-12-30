@@ -741,7 +741,9 @@ bool BotController::AdvanceRepeek(BotCombatIntent& intent, Weapon *weapon, bool 
 
     const float distance = (m_combat.repeekGoal - controlledEnt->origin).lengthXY();
     const bool  hurt     = m_reaction.damageTime >= repeek.startedAt;
-    const bool  arrived  = distance <= Repeek::MinDistance || (!movement.IsMoving() && distance <= 40);
+    const bool  there    = distance <= Repeek::MinDistance;
+    // The path can end a little short of the place. Before the move, that distance still hides the enemy.
+    const bool arrived = there || (repeek.stage == Repeek::Stage::Move && !movement.IsMoving() && distance <= 40);
     if (hurt || !armed || !repeek.Advance(now, arrived, !movement.IsMoving(), BotRandom())) {
         if (g_bot_debug_reaction->integer) {
             gi.Printf(
@@ -781,7 +783,7 @@ bool BotController::AdvanceRepeek(BotCombatIntent& intent, Weapon *weapon, bool 
             // Release the crouch toggle for a frame before RestoreStance presses it again.
             m_stance.nextStandPress = now + 1;
         }
-        if (!arrived) {
+        if (!there) {
             intent.moveType    = BotMoveRequestType::MoveTo;
             intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
             intent.moveTarget  = m_combat.repeekGoal;
