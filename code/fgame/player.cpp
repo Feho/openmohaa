@@ -2497,7 +2497,7 @@ Player::Player()
 
 Player::~Player()
 {
-    sceneEnding = false;
+    StopScene(true);
     StopObserver();
     int          i, num;
     Conditional *cond;
@@ -12711,19 +12711,7 @@ bool Player::ShouldForceSpectatorOnDeath() const
     //  Check whether team spawn waves are in use, rather than the time left.
     //  The clock stays at 0 for about a second between two waves,
     //  and players who died during that time were left looking through their corpse.
-    if (sv_team_spawn_interval->integer <= 0) {
-        return false;
-    }
-
-    switch (g_gametype->integer) {
-    case GT_TEAM:
-    case GT_TOW:
-    case GT_LIBERATION:
-    case GT_OBJECTIVE:
-        return true;
-    default:
-        return false;
-    }
+    return dmManager.UsesTeamSpawnWaves();
 }
 
 bool Player::HasVehicle() const
@@ -13172,6 +13160,15 @@ void Player::StartObserverCamera(Event *ev)
     SetCamera(observerCamera, 0);
 }
 
+void Player::RemoveViewCamera(SafePtr<Camera>& view)
+{
+    if (camera == view) {
+        SetCamera(NULL, 0);
+    }
+    view->PostEvent(EV_Remove, 0);
+    view = NULL;
+}
+
 void Player::StopObserver()
 {
     // Everything that interrupts the targeting view interrupts a scene too.
@@ -13180,11 +13177,7 @@ void Player::StopObserver()
     if (!observerCamera) {
         return;
     }
-    if (camera == observerCamera) {
-        SetCamera(NULL, 0);
-    }
-    observerCamera->PostEvent(EV_Remove, 0);
-    observerCamera    = NULL;
+    RemoveViewCamera(observerCamera);
     observerConfirmed = false;
 }
 
@@ -13230,7 +13223,7 @@ void Player::StartSceneCamera(Event *ev)
     }
 
     // Only an ending gets here with another view on
-    sceneEnding = false;
+    StopScene(true);
     StopObserver();
 
     sceneStartOrigin = start;
@@ -13244,17 +13237,14 @@ void Player::StartSceneCamera(Event *ev)
     SetCamera(sceneCamera, 0);
 }
 
-void Player::StopScene()
+void Player::StopScene(bool force)
 {
     // A death, a respawn or a change of team doesn't end the view of the end of the round
-    if (!sceneCamera || sceneEnding) {
+    if (!sceneCamera || (sceneEnding && !force)) {
         return;
     }
-    if (camera == sceneCamera) {
-        SetCamera(NULL, 0);
-    }
-    sceneCamera->PostEvent(EV_Remove, 0);
-    sceneCamera = NULL;
+    RemoveViewCamera(sceneCamera);
+    sceneEnding = false;
 }
 
 void Player::UpdateScene()
@@ -13274,8 +13264,7 @@ void Player::UpdateScene()
         over = over || elapsed >= sceneDuration || camera != sceneCamera || !(IsSpectator() || IsDead());
     }
     if (over) {
-        sceneEnding = false;
-        StopScene();
+        StopScene(true);
         return;
     }
 
@@ -13290,8 +13279,7 @@ void Player::UpdateScene()
 
 void Player::StopSceneCamera(Event *ev)
 {
-    sceneEnding = false;
-    StopScene();
+    StopScene(true);
 }
 
 void Player::GetSceneCameraActive(Event *ev)

@@ -1826,10 +1826,10 @@ bool DM_Manager::AllowTeamRespawn(int teamnum) const
     return false;
 }
 
-int DM_Manager::GetTeamSpawnTimeLeft() const
+bool DM_Manager::UsesTeamSpawnWaves() const
 {
     if (sv_team_spawn_interval->integer <= 0) {
-        return -1;
+        return false;
     }
 
     switch (g_gametype->integer) {
@@ -1837,10 +1837,19 @@ int DM_Manager::GetTeamSpawnTimeLeft() const
     case GT_TOW:
     case GT_LIBERATION:
     case GT_OBJECTIVE:
-        return g_teamSpawnClock.GetSecondsLeft();
+        return true;
     default:
-        return 0;
+        return false;
     }
+}
+
+int DM_Manager::GetTeamSpawnTimeLeft() const
+{
+    if (sv_team_spawn_interval->integer <= 0) {
+        return -1;
+    }
+
+    return UsesTeamSpawnWaves() ? g_teamSpawnClock.GetSecondsLeft() : 0;
 }
 
 DM_Team *DM_Manager::GetTeam(str name)

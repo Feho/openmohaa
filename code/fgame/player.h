@@ -213,6 +213,7 @@ private:
     float           observerDeadline = 0;
     int             observerButtons = 0;
     bool            observerConfirmed = false;
+    void            RemoveViewCamera(SafePtr<Camera>& view);
     void            StopObserver();
     void            FilterObserverCommand(usercmd_t& cmd);
 
@@ -224,7 +225,7 @@ private:
     float           sceneStartTime = 0;
     float           sceneDuration  = 0;
     bool            sceneEnding    = false;
-    void            StopScene();
+    void            StopScene(bool force = false); // an ending only stops when forced
     void            UpdateScene();
     SimpleActorPtr  actor_to_watch;
 

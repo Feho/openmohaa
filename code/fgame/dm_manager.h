@@ -256,6 +256,7 @@ public:
     void  StopTeamRespawn(eController controller);
     void  StartTeamRespawn(eController controller); // Added in OPM
     bool  AllowTeamRespawn(int teamnum) const;
+    bool  UsesTeamSpawnWaves() const; // Added in OPM
     int   GetTeamSpawnTimeLeft() const;
 
     DM_Team *GetTeam(str name);
