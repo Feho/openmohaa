@@ -1750,6 +1750,7 @@ void BotController::UpdateBotStates(void)
     if (g_bot_manualmove->integer) {
         m_combat.cover = {};
         m_combat.search = {};
+        m_combat.repeek = {};
         m_combat.motion.Interrupt();
         m_combat.aim.Interrupt();
         m_travel.Interrupt();
@@ -2239,6 +2240,7 @@ void BotController::ClearEnemy(void)
     m_enemy.visible            = false;
     m_enemy.lastAim            = vec_zero;
     m_combat.search = {};
+    m_combat.repeek = {};
     m_combat.motion.ResetPeeks();
     ResetPassiveSpotAwareness();
     m_enemy.enemy              = NULL;
@@ -2499,6 +2501,7 @@ void BotController::Killed(const Event& ev)
     m_travel.Interrupt();
     m_combat.cover = {};
     m_combat.search = {};
+    m_combat.repeek = {};
 
     m_combat.motion.Interrupt();
     m_combat.aim.Interrupt();
@@ -2562,6 +2565,7 @@ void BotController::GotKill(const Event& ev)
     //  active so the bot stays in combat mode and continues scanning for enemies.
     //
     m_combat.search = {};
+    m_combat.repeek = {};
     if (m_enemy.enemy && ev.NumArgs() && ev.GetEntity(1) == m_enemy.enemy) {
         const int delay = BotLearn::RefocusDelay(m_profile.reactionMinDelay, m_style.concentration, BotRandom());
 

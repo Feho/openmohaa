@@ -210,6 +210,129 @@ namespace BotTactics
         }
     };
 
+    // Steps back out after the bot's own movement, not the enemy's, broke the line of sight.
+    // Keeps only places where the bot itself stood while it saw the enemy.
+    struct Repeek {
+        enum class Stage {
+            Idle,
+            Wait,
+            Move,
+            Watch
+        };
+
+        struct Spot {
+            float x = 0, y = 0, z = 0;
+            int   at = -1;
+        };
+
+        static constexpr int   Attempts    = 2; // Without seeing the enemy again
+        static constexpr int   Checks      = 2; // The bot can still slide behind the wall after the first one
+        static constexpr int   CheckEvery  = 200;
+        static constexpr int   SpotEvery   = 150;
+        static constexpr int   SpotLife    = 3000;
+        static constexpr int   MoveTime    = 1500;
+        static constexpr int   LongestWait = 5000;
+        static constexpr float MinDistance = 16.f;
+        static constexpr float MaxDistance = 256.f;
+
+        Stage stage = Stage::Idle;
+        Spot  recent, previous;
+        int   contact = -1; // Time of the lost sighting being checked
+        int   checkAt = 0, checks = 0, attempts = 0;
+        int   startedAt = 0, until = 0;
+        int   resumeAt = -1; // The ordinary search counts its time from here
+        bool  ducked = false, reloadRequested = false;
+
+        bool Active() const { return stage != Stage::Idle; }
+
+        void Seen()
+        {
+            stage    = Stage::Idle;
+            attempts = 0;
+            resumeAt = -1;
+        }
+
+        void Stand(int now, float x, float y, float z)
+        {
+            if (recent.at < 0 || now - recent.at >= SpotEvery) {
+                previous = recent;
+                recent   = {x, y, z, now};
+            }
+        }
+
+        static bool Usable(const Spot& spot, int lostAt) { return spot.at >= 0 && lostAt - spot.at <= SpotLife; }
+
+        bool ShouldCheck(int now, int lostAt)
+        {
+            if (contact != lostAt) {
+                contact = lostAt;
+                checkAt = now;
+                checks  = 0;
+            }
+            return !Active() && attempts < Attempts && checks < Checks && now >= checkAt && Usable(recent, lostAt);
+        }
+
+        void Checked(int now)
+        {
+            ++checks;
+            checkAt = now + CheckEvery;
+        }
+
+        // A wounded bot, or one with a nearly empty clip, stays hidden longer.
+        static int Pause(float caution, bool weak, float random01)
+        {
+            return 300 + int(700 * caution * (.5f + .5f * random01)) + (weak ? 1000 + int(500 * random01) : 0);
+        }
+
+        void Begin(int now, int pause, bool low)
+        {
+            stage     = Stage::Wait;
+            startedAt = now;
+            until     = now + pause;
+            ducked    = low;
+            ++attempts;
+            reloadRequested = false;
+        }
+
+        // Returns whether to go now. A reload may outlast the pause.
+        bool Leave(int now, bool reloading)
+        {
+            if (stage != Stage::Wait || now < until || (reloading && now - startedAt < LongestWait)) {
+                return false;
+            }
+            stage = Stage::Move;
+            until = now + MoveTime;
+            return true;
+        }
+
+        // Returns false once the attempt is over.
+        bool Advance(int now, bool arrived, bool stopped, float random01)
+        {
+            if (stage == Stage::Move) {
+                if (arrived) {
+                    stage = Stage::Watch;
+                    until = now + 1000 + int(500 * random01);
+                } else if (stopped || now >= until) {
+                    return false;
+                }
+            }
+            return stage != Stage::Watch || now < until;
+        }
+
+        void End(int now, bool hurt)
+        {
+            stage    = Stage::Idle;
+            resumeAt = now;
+            checks   = 0;
+            checkAt  = now + 1000;
+            if (hurt) {
+                attempts = Attempts;
+            }
+        }
+
+        int SearchFrom(int lostAt) const { return resumeAt > lostAt ? resumeAt : lostAt; }
+    };
+
     // Quiet approaches to nearby sounds stay at walking speed through the
     // final stretch even if the initial walk timer expires on a detour.
     inline bool RunToSound(bool walking, bool expired, float distance)

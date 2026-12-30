@@ -564,6 +564,12 @@ Personal match memory combines the incident location and a short directional est
 
 Use `just test-bot-server 32 dm/mohdm4 --cover` for aggregate exposure, return, flank, relocation and intermediate waypoint counts. A return request alone does not confirm protection. The check counts a fresh shelter message for the same bot before its next plan. Encounters vary, so individual maneuvers may be absent from a short run. Add `--samples 1200` for a longer run within the recipe’s 120-second timeout. The tactics, match memory, cover and cover query fixtures exercise deterministic policy and clearance cases.
 
+### Stepping back out
+
+A bot whose own sidestep or retreat hid the enemy returns to where it last stood in view of it, instead of searching as if the enemy had left. It waits 0.3 to 1 s depending on caution, and 1 to 1.5 s longer when wounded or nearly out of ammunition, reloading if needed. It then steps out aiming at the last seen point and watches for 1 to 1.5 s before the ordinary search starts with its full duration. A hit while hidden cancels it. It is not used while the bot works on an objective.
+
+With `g_bot_debug_reaction 1` the server prints `repeek in` and `ends repeek`. A repeek without an end line means the enemy came back in sight, or that the fight was cut short by a grenade, an order or a death. The tactics fixture covers timing and limits. How it looks in the game and how often it happens are not verified yet.
+
 ### Multiplayer team coordination
 
 Run `just test-bot-server 32 dm/mohdm4 --team --samples 750` for accelerated TDM. The check requires a delayed report to reach a teammate. It counts receptions per listener, support watches, role assignments during searches and rejected sector candidates. A moving, wounded ally counts in both watch categories. A flank assignment is a decision before path validation. It does not confirm arrival. Use ordinary timing runs separately.

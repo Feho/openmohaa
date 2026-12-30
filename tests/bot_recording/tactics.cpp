@@ -130,5 +130,39 @@ int main()
     fire.End(2600);
     CHECK(fire.nextAt == 7500 && !fire.ShouldDecide(7400, 7000) && fire.ShouldDecide(7500, 7000));
     CHECK(Suppression::Chance(0, 1, true) == 0 && Suppression::Chance(1, 1, true) == 1);
+    Repeek peek;
+    CHECK(!peek.ShouldCheck(1000, 1000)); // Never saw anybody
+    peek.Stand(1000, 0, 0, 0);
+    peek.Stand(1100, 10, 0, 0);
+    peek.Stand(1200, 20, 0, 0);
+    CHECK(peek.previous.at == 1000 && peek.recent.at == 1200 && peek.recent.x == 20);
+    CHECK(!Repeek::Usable(peek.recent, 4300));
+    CHECK(peek.ShouldCheck(1350, 1300));
+    peek.Checked(1350);
+    CHECK(!peek.ShouldCheck(1400, 1300) && peek.ShouldCheck(1550, 1300));
+    peek.Checked(1550);
+    CHECK(!peek.ShouldCheck(3000, 1300));
+    CHECK(Repeek::Pause(0, false, 1) == 300 && Repeek::Pause(1, false, 1) == 1000);
+    CHECK(Repeek::Pause(.5f, true, 0) >= Repeek::Pause(.5f, false, 0) + 1000);
+    peek.Begin(2000, 500, false);
+    CHECK(!peek.Leave(2499, false) && !peek.Leave(2600, true) && peek.Leave(2700, false));
+    CHECK(peek.Advance(2800, false, false, 0) && peek.Advance(3000, true, false, 0));
+    CHECK(peek.stage == Repeek::Stage::Watch && peek.Advance(3999, true, true, 0));
+    CHECK(!peek.Advance(4000, true, true, 0));
+    peek.End(4000, false);
+    CHECK(peek.SearchFrom(1300) == 4000 && !peek.ShouldCheck(4500, 1300) && peek.ShouldCheck(5000, 1300));
+    peek.Begin(5000, 300, false);
+    CHECK(!peek.Leave(9999, true) && peek.Leave(10000, true)); // A reload cannot hold it forever
+    CHECK(!peek.Advance(10100, false, true, 0));                 // Blocked route
+    peek.End(10100, false);
+    CHECK(!peek.ShouldCheck(12000, 1300)); // Both attempts used
+    peek.Seen();
+    CHECK(peek.SearchFrom(12000) == 12000 && peek.attempts == 0);
+    peek.Stand(12000, 0, 0, 0);
+    CHECK(peek.ShouldCheck(12100, 12050));
+    peek.Begin(12100, 300, false);
+    peek.End(12200, true);
+    CHECK(!peek.ShouldCheck(14000, 12050)); // Hit while hidden
+
     CHECK(Suppression::Chance(.4f, .5f, true) > Suppression::Chance(.4f, .5f, false));
 }

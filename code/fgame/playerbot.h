@@ -413,6 +413,8 @@ struct BotCombatState {
     BotCoverState cover;
     BotTactics::Search search;
     BotTactics::Suppression suppression;
+    BotTactics::Repeek repeek;
+    Vector repeekGoal = vec_zero;
     Vector suppressionOffset = vec_zero;
     Vector searchGoal = vec_zero;
     Vector searchDestination = vec_zero;
@@ -1074,6 +1076,8 @@ private:
     void        AdvanceCombatAim(BotCombatIntent& intent, Weapon *weapon, const Vector& target, bool allowMotion);
     Vector      ProbeLOSPosition(BotTactics::Search& search);
     void        AdvanceSearch(BotCombatIntent& intent);
+    bool        AdvanceRepeek(BotCombatIntent& intent, Weapon *weapon, bool mayStart);
+    bool        FindRepeekSpot(Vector& goal);
     bool        AdvanceSuppression(BotCombatIntent& intent, Weapon *weapon);
     bool        CanSuppress(Weapon *weapon, float clipFraction) const;
     bool        IsMovementScripted(void) const;

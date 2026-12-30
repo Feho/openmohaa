@@ -351,6 +351,7 @@ BotMoveClearReason BotController::RefreshAttackState(void)
     m_enemy.visible = best != nullptr;
     if (best) {
         if (current != best) {
+            m_combat.repeek        = {};
             m_combat.pendingSwitch = {};
             m_combat.motion.Interrupt();
             m_combat.aim.Interrupt();
@@ -378,8 +379,14 @@ BotMoveClearReason BotController::RefreshAttackState(void)
                 );
             }
         }
-        const bool stopSearch = m_combat.search.action != BotTactics::Action::None;
+        const bool stopSearch = m_combat.search.action != BotTactics::Action::None || m_combat.repeek.Active();
         m_combat.search = {};
+        m_combat.repeek.Seen();
+        // A leaning bot may only see the enemy from beside this place
+        if (controlledEnt->groundentity && fabs(controlledEnt->client->ps.fLeanAngle) < 1) {
+            const Vector& at = controlledEnt->origin;
+            m_combat.repeek.Stand(now, at.x, at.y, at.z);
+        }
         m_enemy.enemy = best;
         if (m_reaction.moveClearReason == BotMoveClearReason::Reaction) {
             m_reaction.clearLook();
@@ -588,7 +595,7 @@ bool BotController::AdvanceSuppression(BotCombatIntent& intent, Weapon *weapon)
 
         const bool machineGun = weapon && (weapon->GetWeaponClass() & WEAPON_CLASS_MG);
         if (BotRandom() >= Suppression::Chance(g_bot_suppress_chance->value, m_style.caution, machineGun)
-            || m_combat.search.viaCover || m_combat.search.action == BotTactics::Action::Relocate
+            || m_combat.repeek.Active() || m_combat.search.viaCover || m_combat.search.action == BotTactics::Action::Relocate
             || !CanSuppress(weapon, Suppression::StartClip)) {
             return false;
         }
@@ -653,14 +660,152 @@ bool BotController::AdvanceSuppression(BotCombatIntent& intent, Weapon *weapon)
     return true;
 }
 
+// Where the bot stood when it last saw the enemy, if a wall hides that point only because the bot moved.
+bool BotController::FindRepeekSpot(Vector& goal)
+{
+    using BotTactics::Repeek;
+    const auto& repeek = m_combat.repeek;
+    // Static geometry and the last seen point only. A hidden enemy that moved must not influence the choice.
+    auto clear = [&](const Vector& eye)
+    {
+        const auto hit = BotSpatial::Trace(
+            eye, vec_zero, vec_zero, m_enemy.lastAim, controlledEnt, MASK_SOLID & ~CONTENTS_BODY, qfalse, "BotRepeek"
+        );
+        return !hit.startsolid && hit.fraction == 1;
+    };
+    if (clear(controlledEnt->EyePosition())) {
+        return false;
+    }
+
+    const bool ducked = controlledEnt->viewheight <= int(CROUCH_VIEWHEIGHT);
+    // The older place is further out of the corner
+    for (const auto *spot : {&repeek.previous, &repeek.recent}) {
+        if (!Repeek::Usable(*spot, m_combat.lastSeenTime)) {
+            continue;
+        }
+        const Vector at(spot->x, spot->y, spot->z);
+        const float  distance = (at - controlledEnt->origin).length();
+        // Standing up is enough for a bot that ducked behind a low wall
+        if (distance > Repeek::MaxDistance || (distance < Repeek::MinDistance && !ducked)
+            || !clear(at + Vector(0, 0, DEFAULT_VIEWHEIGHT))) {
+            continue;
+        }
+        if (distance >= Repeek::MinDistance
+            && (movement.IsPositionBanned(at) || !movement.CanMoveTo(at, Repeek::MaxDistance * 1.25f))) {
+            continue;
+        }
+        goal = at;
+        return true;
+    }
+    return false;
+}
+
+// Step back out from behind a wall to shoot, before searching for the enemy. Returns whether the bot does.
+bool BotController::AdvanceRepeek(BotCombatIntent& intent, Weapon *weapon, bool mayStart)
+{
+    using BotTactics::Repeek;
+    auto&     repeek = m_combat.repeek;
+    const int now    = level.inttime;
+    const bool armed = weapon && !(weapon->GetWeaponClass() & WEAPON_CLASS_GRENADE) && weapon->HasAmmo(FIRE_PRIMARY)
+                    && !controlledEnt->GetLadder() && !controlledEnt->GetTurret() && !controlledEnt->GetVehicle();
+    const int capacity = weapon ? weapon->GetClipSize(FIRE_PRIMARY) : 0;
+    const int ammo     = weapon ? weapon->ClipAmmo(FIRE_PRIMARY) : 0;
+
+    if (!repeek.Active()) {
+        if (!mayStart || !armed || !repeek.ShouldCheck(now, m_combat.lastSeenTime) || !BotSpatial::TryReserve(3)) {
+            return false;
+        }
+        repeek.Checked(now);
+        if (!FindRepeekSpot(m_combat.repeekGoal)) {
+            return false;
+        }
+
+        const float health = controlledEnt->health * 100.f / Q_max(1.f, controlledEnt->max_health);
+        const bool  weak   = health <= 35 || (capacity > 0 && ammo >= 0 && ammo <= 1 + (capacity - 1) / 5);
+        const int   pause  = Repeek::Pause(m_style.caution, weak, BotRandom());
+        repeek.Begin(now, pause, controlledEnt->viewheight <= int(CROUCH_VIEWHEIGHT));
+        // The search starts over afterwards
+        botManager.getControllerManager().roles.Leave(controlledEnt->entnum);
+        m_combat.search = {};
+        if (g_bot_debug_reaction->integer) {
+            gi.Printf(
+                "BOT %d repeek in %d ms, distance %.0f, weak %d, attempt %d\n",
+                controlledEnt->entnum,
+                pause,
+                (m_combat.repeekGoal - controlledEnt->origin).length(),
+                int(weak),
+                repeek.attempts
+            );
+        }
+    }
+
+    const float distance = (m_combat.repeekGoal - controlledEnt->origin).lengthXY();
+    const bool  hurt     = m_reaction.damageTime >= repeek.startedAt;
+    const bool  arrived  = distance <= Repeek::MinDistance || (!movement.IsMoving() && distance <= 40);
+    if (hurt || !armed || !repeek.Advance(now, arrived, !movement.IsMoving(), BotRandom())) {
+        if (g_bot_debug_reaction->integer) {
+            gi.Printf(
+                "BOT %d ends repeek after %d ms%s, distance %.0f\n",
+                controlledEnt->entnum,
+                now - repeek.startedAt,
+                hurt                                   ? ", hurt"
+                : repeek.stage == Repeek::Stage::Watch ? ", nobody there"
+                                                       : ", blocked",
+                distance
+            );
+        }
+        repeek.End(now, hurt);
+        intent.moveClearReason = BotMoveClearReason::CombatStop;
+        return false;
+    }
+
+    m_combat.attackTime = now + 500;
+    intent.aimType      = BotAimDirective::AimAtPoint;
+    intent.aimTarget    = m_enemy.lastAim;
+    intent.leanDir      = 0;
+    intent.run          = false;
+    if (repeek.stage == Repeek::Stage::Wait) {
+        intent.moveClearReason = BotMoveClearReason::CombatStop;
+        intent.upmove          = repeek.ducked ? -127 : 0;
+        if (!repeek.reloadRequested && weapon->GetState() == WEAPON_READY && capacity > 0 && ammo >= 0
+            && ammo <= capacity / 2 && weapon->CheckReload(FIRE_PRIMARY)) {
+            intent.motion.equipment = BotLearn::Action::Reload;
+            repeek.reloadRequested  = true;
+            return true;
+        }
+        if (!repeek.Leave(now, weapon->GetState() == WEAPON_RELOADING)) {
+            return true;
+        }
+        intent.upmove = 0;
+        if (repeek.ducked) {
+            // Release the crouch toggle for a frame before RestoreStance presses it again.
+            m_stance.nextStandPress = now + 1;
+        }
+        if (!arrived) {
+            intent.moveType    = BotMoveRequestType::MoveTo;
+            intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
+            intent.moveTarget  = m_combat.repeekGoal;
+            intent.run         = true;
+        }
+    } else if (repeek.stage == Repeek::Stage::Watch) {
+        intent.moveClearReason = BotMoveClearReason::CombatStop;
+    } else {
+        intent.stuckPolicy = BotStuckPolicy::TrackAndRecover;
+        intent.run         = true;
+    }
+    return true;
+}
+
 void BotController::AdvanceSearch(BotCombatIntent& intent)
 {
     using BotTactics::Action;
     auto&        search       = m_combat.search;
     const int    now          = level.inttime;
     const Vector origin       = controlledEnt->origin;
-    // Time spent on suppression does not shorten the search
-    const int    lostAt       = m_combat.lastSeenTime + m_combat.suppression.Spent(m_combat.lastSeenTime);
+    // Time spent on suppression or on stepping back out does not shorten the search
+    const int    lostAt       = m_combat.repeek.SearchFrom(
+        m_combat.lastSeenTime + m_combat.suppression.Spent(m_combat.lastSeenTime)
+    );
     const int    age          = now - lostAt;
     m_combat.attackTime       = lostAt + BotTactics::Search::Lifetime;
     intent.aimType            = BotAimDirective::AimAtPoint;
@@ -941,6 +1086,10 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             intent.moveClearReason = BotMoveClearReason::CombatStop;
             botManager.getControllerManager().roles.Leave(controlledEnt->entnum);
             m_combat.search = {};
+        }
+        if (m_combat.repeek.Active()) {
+            intent.moveClearReason = BotMoveClearReason::CombatStop;
+            m_combat.repeek.End(level.inttime, false);
         }
         m_combat.motion.Interrupt();
     }
@@ -1238,7 +1387,8 @@ BotCombatIntent BotController::AdvanceCombatStateAndBuildIntent(const BotPercept
             if (AdvancePosture(BotLearn::Phase::Lost)) {
                 intent.leanDir = m_posture.Lean();
             }
-            if (permit && !AdvanceSuppression(intent, pWeap)) {
+            if (permit && !AdvanceSuppression(intent, pWeap)
+                && !AdvanceRepeek(intent, pWeap, !snapshot.objectiveActive)) {
                 AdvanceSearch(intent);
             }
             return intent;
